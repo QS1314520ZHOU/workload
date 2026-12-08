@@ -1,0 +1,153 @@
+<div class="workload-container">
+  <div class="wl-toolbar">
+    <div class="wl-title-block">
+      <h2 class="wl-title">医疗组工作量</h2>
+      <span class="wl-dept" *ngIf="deptCode">科室 {{ deptCode }}</span>
+      <span class="wl-metric"
+            title="四类操作=已执行有效操作次数；CRRT=统计周期内患者人数（按住院号去重，非医嘱条数）">操作次数 · CRRT患者人数</span>
+    </div>
+    <div class="wl-period" role="group" aria-label="统计周期">
+      <button type="button" [class.active]="period==='today'" (click)="setPeriod('today')">今日</button>
+      <button type="button" [class.active]="period==='week'" (click)="setPeriod('week')">本周</button>
+      <button type="button" [class.active]="period==='month'" (click)="setPeriod('month')">本月</button>
+      <button type="button" [class.active]="period==='custom'" (click)="setPeriod('custom')">自定义</button>
+      <ng-container *ngIf="period==='custom'">
+        <input type="date" [(ngModel)]="customStart" (change)="onCustomChange()" aria-label="开始日期" />
+        <span class="wl-sep">至</span>
+        <input type="date" [(ngModel)]="customEnd" (change)="onCustomChange()" aria-label="结束日期" />
+      </ng-container>
+      <button type="button" class="wl-refresh" (click)="refresh()" [disabled]="loading">刷新</button>
+      <button type="button" class="wl-group-cfg" (click)="openGroupSettings()"
+              [disabled]="!deptCode"
+              title="将原组别映射为显示组名，相同显示名合并统计">组别配置</button>
+    </div>
+  </div>
+
+  <div class="wl-state error" *ngIf="deptUnavailable">
+    <div class="wl-state-title">科室信息不可用</div>
+    <div class="wl-state-copy">宿主未返回 deptCode/deptCode2，无法查询工作量。请检查 SmartCare 消息。</div>
+  </div>
+
+  <div class="wl-state" *ngIf="!deptUnavailable && !deptCode && !loading">
+    <div class="wl-state-title">等待科室上下文</div>
+    <div class="wl-state-copy">正在通过 SmartCareReady 获取当前科室…</div>
+  </div>
+
+  <div class="wl-state" *ngIf="deptCode && loading && !response">
+    <div class="wl-state-title">正在加载工作量</div>
+    <div class="wl-state-copy">局部加载中，不影响页面其他模块…</div>
+  </div>
+
+  <div class="wl-state error" *ngIf="errorMessage && !loading">
+    <div class="wl-state-title">{{ errorMessage }}</div>
+    <div class="wl-state-copy">可点击刷新重试</div>
+  </div>
+
+  <ng-container *ngIf="response">
+    <section class="wl-cards" aria-label="科室汇总">
+      <div class="wl-card"><span class="lab">收治总人数</span><span class="val">{{ response.summary.admissionCount }}</span></div>
+      <div class="wl-card"><span class="lab">转科总人数</span><span class="val">{{ response.summary.transferCount }}</span></div>
+      <div class="wl-card"><span class="lab">出院总人数</span><span class="val">{{ response.summary.dischargeCount }}</span></div>
+      <div class="wl-card"><span class="lab">深静脉穿刺</span><span class="val">{{ response.summary.deepVenousPunctureCount }}</span></div>
+      <div class="wl-card"><span class="lab">气管插管</span><span class="val">{{ response.summary.intubationCount }}</span></div>
+      <div class="wl-card"><span class="lab">纤支镜</span><span class="val">{{ response.summary.bronchoscopyCount }}</span></div>
+      <div class="wl-card"><span class="lab">气管切开</span><span class="val">{{ response.summary.tracheotomyCount }}</span></div>
+      <div class="wl-card"><span class="lab">CRRT患者</span><span class="val">{{ response.summary.crrtPatientCount }}</span></div>
+    </section>
+
+    <div class="wl-table-wrap" *ngIf="response.groups.length > 0">
+      <table class="wl-table">
+        <thead>
+          <tr>
+            <th class="left sortable" (click)="toggleSort('groupName')">医疗组
+              <span class="sort" *ngIf="sort.key==='groupName'">{{ sort.dir === 1 ? '↑' : '↓' }}</span>
+            </th>
+            <th class="num sortable" (click)="toggleSort('admissionCount')">收治人数 <span class="sort" *ngIf="sort.key==='admissionCount'">{{ sort.dir === 1 ? '↑' : '↓' }}</span></th>
+            <th class="num sortable" (click)="toggleSort('transferCount')">转科人数 <span class="sort" *ngIf="sort.key==='transferCount'">{{ sort.dir === 1 ? '↑' : '↓' }}</span></th>
+            <th class="num sortable" (click)="toggleSort('dischargeCount')">出院人数 <span class="sort" *ngIf="sort.key==='dischargeCount'">{{ sort.dir === 1 ? '↑' : '↓' }}</span></th>
+            <th class="num sortable" (click)="toggleSort('deepVenousPunctureCount')">深静脉穿刺 <span class="sort" *ngIf="sort.key==='deepVenousPunctureCount'">{{ sort.dir === 1 ? '↑' : '↓' }}</span></th>
+            <th class="num sortable" (click)="toggleSort('intubationCount')">气管插管 <span class="sort" *ngIf="sort.key==='intubationCount'">{{ sort.dir === 1 ? '↑' : '↓' }}</span></th>
+            <th class="num sortable" (click)="toggleSort('bronchoscopyCount')">纤支镜 <span class="sort" *ngIf="sort.key==='bronchoscopyCount'">{{ sort.dir === 1 ? '↑' : '↓' }}</span></th>
+            <th class="num sortable" (click)="toggleSort('tracheotomyCount')">气管切开 <span class="sort" *ngIf="sort.key==='tracheotomyCount'">{{ sort.dir === 1 ? '↑' : '↓' }}</span></th>
+            <th class="num sortable" (click)="toggleSort('crrtPatientCount')" title="患者人数，非医嘱条数">CRRT患者 <span class="sort" *ngIf="sort.key==='crrtPatientCount'">{{ sort.dir === 1 ? '↑' : '↓' }}</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let row of sortedGroups(); trackBy: trackByGroup">
+            <td class="left">{{ row.groupName }}</td>
+            <td class="num">{{ row.counts.admissionCount }}</td>
+            <td class="num">{{ row.counts.transferCount }}</td>
+            <td class="num">{{ row.counts.dischargeCount }}</td>
+            <td class="num">{{ row.counts.deepVenousPunctureCount }}</td>
+            <td class="num">{{ row.counts.intubationCount }}</td>
+            <td class="num">{{ row.counts.bronchoscopyCount }}</td>
+            <td class="num">{{ row.counts.tracheotomyCount }}</td>
+            <td class="num">{{ row.counts.crrtPatientCount }}</td>
+          </tr>
+          <tr class="wl-total">
+            <td class="left">全科室合计</td>
+            <td class="num">{{ response.summary.admissionCount }}</td>
+            <td class="num">{{ response.summary.transferCount }}</td>
+            <td class="num">{{ response.summary.dischargeCount }}</td>
+            <td class="num">{{ response.summary.deepVenousPunctureCount }}</td>
+            <td class="num">{{ response.summary.intubationCount }}</td>
+            <td class="num">{{ response.summary.bronchoscopyCount }}</td>
+            <td class="num">{{ response.summary.tracheotomyCount }}</td>
+            <td class="num">{{ response.summary.crrtPatientCount }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="wl-state" *ngIf="response.groups.length === 0">
+      <div class="wl-state-title">暂无工作量数据</div>
+      <div class="wl-state-copy">当前统计周期（{{ periodLabel() }}）内没有可展示的医疗组记录</div>
+    </div>
+
+    <div class="wl-notes" *ngIf="response.qualityNotes?.length || response.pendingNotes?.length">
+      <div *ngIf="response.pendingNotes?.length" class="wl-note pending">
+        {{ response.pendingNotes!.join('；') }}
+      </div>
+      <div *ngIf="response.qualityNotes?.length" class="wl-note" title="统计口径说明">
+        {{ response.qualityNotes!.join(' · ') }}
+      </div>
+    </div>
+  </ng-container>
+
+  <div class="wl-loading-mask" *ngIf="loading && response" aria-hidden="true">
+    <span class="wl-spinner"></span> 刷新中…
+  </div>
+</div>
+
+<!-- 组别配置：原组别 → 显示名称 -->
+<div class="gs-mask" *ngIf="groupDialogOpen" (click)="closeGroupSettings()">
+  <div class="gs-dialog" (click)="$event.stopPropagation()" role="dialog" aria-labelledby="gsTitle">
+    <div class="gs-head">
+      <div>
+        <h3 id="gsTitle">组别配置</h3>
+        <p>科室 {{ deptCode }}</p>
+      </div>
+      <button type="button" class="gs-close" (click)="closeGroupSettings()" aria-label="关闭">×</button>
+    </div>
+    <div class="gs-body">
+      <p class="gs-hint">将原医疗组名称映射为显示组名；留空显示原名。相同显示名会合并工作量统计。</p>
+      <div class="gs-labels"><span>原组别</span><span>显示名称</span><span></span></div>
+      <div class="gs-rows">
+        <div class="gs-row" *ngFor="let row of groupRows; let i = index">
+          <input [(ngModel)]="row.source" placeholder="原组别名称" maxlength="100" aria-label="原组别" />
+          <input [(ngModel)]="row.display" placeholder="留空则使用原名称" maxlength="100" aria-label="显示名称" />
+          <button type="button" class="gs-remove" (click)="removeGroupRow(i)" aria-label="删除此行">删除</button>
+        </div>
+      </div>
+      <button type="button" class="gs-secondary" (click)="addGroupRow()">＋ 添加原组别</button>
+      <label class="gs-key-label" for="gsKey">管理口令</label>
+      <input id="gsKey" type="password" [(ngModel)]="groupEditKey" autocomplete="off" placeholder="输入组别管理口令" />
+      <p class="gs-status" [class.error]="groupStatusError" role="status">{{ groupStatus }}</p>
+    </div>
+    <div class="gs-foot">
+      <button type="button" class="gs-secondary" (click)="closeGroupSettings()">取消</button>
+      <button type="button" class="gs-save" (click)="saveGroupSettings()"
+              [disabled]="groupSaving || !editingEnabled">保存配置</button>
+    </div>
+  </div>
+</div>
