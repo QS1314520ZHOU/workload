@@ -1,0 +1,194 @@
+<div class="mg-admin">
+  <div class="mg-tabs">
+    <button type="button" [class.active]="tab==='groups'" (click)="setTab('groups')">医疗组档案</button>
+    <button type="button" [class.active]="tab==='members'" (click)="setTab('members')">人员归属</button>
+    <button type="button" [class.active]="tab==='rotation'" (click)="setTab('rotation')">轮换计划</button>
+    <button type="button" [class.active]="tab==='history'" (click)="setTab('history')">历史记录</button>
+    <span class="mg-dept" *ngIf="deptCode">科室 {{ deptCode }}</span>
+  </div>
+
+  <p class="mg-msg" [class.error]="messageError" *ngIf="message">{{ message }}</p>
+  <p class="mg-warn" *ngIf="!editingEnabled">未配置管理口令，无法保存（overview.group-mapping.edit-key）</p>
+
+  <!-- A 医疗组档案 -->
+  <section *ngIf="tab==='groups'" class="mg-panel">
+    <div class="mg-card">
+      <h4>新增医疗组</h4>
+      <div class="mg-form-row">
+        <input [(ngModel)]="newCode" placeholder="groupCode（如 G01）" maxlength="64" />
+        <input [(ngModel)]="newName" placeholder="显示名称（如 一组）" maxlength="100" />
+        <input type="date" [(ngModel)]="newFrom" aria-label="名称生效日" />
+        <button type="button" (click)="createGroup()" [disabled]="!editingEnabled || !newCode || !newName">创建</button>
+      </div>
+    </div>
+
+    <div class="mg-card" *ngFor="let g of groups">
+      <div class="mg-group-head">
+        <div>
+          <strong>{{ g.currentName || g.groupCode }}</strong>
+          <span class="mg-code">{{ g.groupCode }}</span>
+          <span class="mg-badge" [class.off]="g.status==='disabled'">{{ g.status === 'disabled' ? '已停用' : '启用中' }}</span>
+        </div>
+        <div class="mg-actions">
+          <button type="button" (click)="setGroupStatus(g, g.status==='disabled' ? 'active' : 'disabled')"
+                  [disabled]="!editingEnabled">
+            {{ g.status==='disabled' ? '启用' : '停用' }}
+          </button>
+        </div>
+      </div>
+      <div class="mg-rename">
+        <input #renameInput [placeholder]="'当前名：' + (g.currentName || '')" maxlength="100" />
+        <button type="button" [disabled]="!editingEnabled"
+                (click)="renameGroup(g, renameInput.value)">改名（保留历史）</button>
+      </div>
+      <ul class="mg-history">
+        <li *ngFor="let h of g.nameHistory">
+          {{ h.groupName }}
+          <span class="muted">{{ h.effectiveFrom || '—' }} ~ {{ h.effectiveTo || '至今' }}</span>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- B 人员归属 -->
+  <section *ngIf="tab==='members'" class="mg-panel">
+    <div class="mg-card">
+      <h4>新增 / 调入归属</h4>
+      <div class="mg-form-row">
+        <input [(ngModel)]="aDoctorId" placeholder="医生ID bedDoctorId" maxlength="64" />
+        <input [(ngModel)]="aDoctorName" placeholder="医生姓名（展示）" maxlength="50" />
+        <select [(ngModel)]="aGroupCode">
+          <option value="">选择医疗组</option>
+          <option *ngFor="let g of groups" [value]="g.groupCode">{{ g.currentName || g.groupCode }}</option>
+        </select>
+        <input type="date" [(ngModel)]="aFrom" aria-label="生效日" />
+        <button type="button" (click)="createAssignment()"
+                [disabled]="!editingEnabled || !aDoctorId || !aGroupCode || !aFrom">保存</button>
+      </div>
+      <p class="muted">同一医生时间区间不可重叠；调组请使用「轮换计划」结束旧区间。</p>
+    </div>
+
+    <div class="mg-card" *ngFor="let g of groups">
+      <h4>{{ g.currentName || g.groupCode }} <span class="mg-code">{{ g.groupCode }}</span></h4>
+      <div class="mg-members" *ngIf="currentMembers[g.groupCode]?.length; else noMem">
+        <span class="mg-chip" *ngFor="let m of currentMembers[g.groupCode]">
+          {{ m.doctorName || m.doctorId }}
+          <em>{{ m.doctorId }}</em>
+        </span>
+      </div>
+      <ng-template #noMem><span class="muted">当前无在组人员</span></ng-template>
+    </div>
+
+    <div class="mg-card">
+      <h4>全部归属记录</h4>
+      <table class="mg-table">
+        <thead>
+          <tr><th>医生</th><th>ID</th><th>医疗组</th><th>生效</th><th>状态</th></tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let a of assignments">
+            <td>{{ a.doctorName }}</td>
+            <td>{{ a.doctorId }}</td>
+            <td>{{ a.groupName || a.groupCode }}</td>
+            <td>{{ a.effectiveFrom }} ~ {{ a.effectiveTo || '至今' }}</td>
+            <td>{{ a.status }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- C 轮换计划 -->
+  <section *ngIf="tab==='rotation'" class="mg-panel">
+    <div class="mg-card">
+      <h4>批量整组轮换 / 个人调组</h4>
+      <div class="mg-form-row">
+        <label>生效日 <input type="date" [(ngModel)]="rotFrom" /></label>
+        <input [(ngModel)]="rotReason" placeholder="变更原因" maxlength="100" />
+        <button type="button" (click)="addRotRow()">＋ 添加医生</button>
+        <button type="button" class="primary" (click)="openPreview()"
+                [disabled]="!editingEnabled || !rotFrom || !rotRows.length">保存前预览</button>
+      </div>
+
+      <table class="mg-table" *ngIf="rotRows.length">
+        <thead>
+          <tr><th>医生ID</th><th>姓名</th><th>原组Code</th><th>新组Code</th><th></th></tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let r of rotRows; let i = index">
+            <td><input [(ngModel)]="r.doctorId" placeholder="300435" /></td>
+            <td><input [(ngModel)]="r.doctorName" placeholder="姓名" /></td>
+            <td>
+              <select [(ngModel)]="r.fromGroupCode">
+                <option value="">（校验当前组）</option>
+                <option *ngFor="let g of groups" [value]="g.groupCode">{{ g.currentName || g.groupCode }}</option>
+              </select>
+            </td>
+            <td>
+              <select [(ngModel)]="r.toGroupCode">
+                <option value="">目标组</option>
+                <option *ngFor="let g of groups" [value]="g.groupCode">{{ g.currentName || g.groupCode }}</option>
+              </select>
+            </td>
+            <td><button type="button" (click)="removeRotRow(i)">删</button></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="mg-card" *ngIf="previewOpen && previewData">
+      <h4>确认前预览</h4>
+      <p>生效时间：{{ previewData['effectiveFrom'] }}</p>
+      <p>涉及医生：{{ previewData['doctorCount'] }} 人</p>
+      <div class="mg-preview-grid">
+        <div>
+          <h5>调整前（涉及原组）</h5>
+          <pre>{{ previewData['before'] | json }}</pre>
+        </div>
+        <div>
+          <h5>调整后（涉及新组）</h5>
+          <pre>{{ previewData['after'] | json }}</pre>
+        </div>
+      </div>
+      <div class="mg-actions">
+        <button type="button" (click)="previewOpen=false">取消</button>
+        <button type="button" class="primary" (click)="confirmRotation()" [disabled]="!editingEnabled">确认保存轮换</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- D 历史记录 -->
+  <section *ngIf="tab==='history'" class="mg-panel">
+    <div class="mg-card">
+      <div class="mg-form-row">
+        <input [(ngModel)]="hDoctorId" placeholder="医生ID" />
+        <input [(ngModel)]="hGroupCode" placeholder="groupCode" />
+        <input type="date" [(ngModel)]="hFrom" />
+        <input type="date" [(ngModel)]="hTo" />
+        <button type="button" (click)="loadHistory()">查询</button>
+      </div>
+      <table class="mg-table">
+        <thead>
+          <tr><th>医生</th><th>ID</th><th>医疗组</th><th>区间</th><th>原因</th></tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let a of historyItems">
+            <td>{{ a.doctorName }}</td>
+            <td>{{ a.doctorId }}</td>
+            <td>{{ a.groupName || a.groupCode }}</td>
+            <td>{{ a.effectiveFrom }} ~ {{ a.effectiveTo || '至今' }}</td>
+            <td>{{ a.reason || '' }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="mg-card" *ngIf="auditItems.length">
+      <h4>最近审计</h4>
+      <ul class="mg-audit">
+        <li *ngFor="let a of auditItems">
+          {{ a.at }} · {{ a.action }} · {{ a.operator }} · {{ a.detail }}
+        </li>
+      </ul>
+    </div>
+  </section>
+</div>

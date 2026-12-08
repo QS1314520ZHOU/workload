@@ -34,6 +34,7 @@ export class WorkloadComponent implements OnInit, OnDestroy {
   sort: SortState = { key: 'groupName', dir: 1 };
 
   groupDialogOpen = false;
+  adminOpen = false;
   groupRows: GroupMappingRow[] = [];
   groupRevision = 0;
   groupEditKey = '';

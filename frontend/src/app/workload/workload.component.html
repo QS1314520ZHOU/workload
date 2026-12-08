@@ -20,6 +20,9 @@
       <button type="button" class="wl-group-cfg" (click)="openGroupSettings()"
               [disabled]="!deptCode"
               title="将原组别映射为显示组名，相同显示名合并统计">组别配置</button>
+      <button type="button" class="wl-group-cfg" (click)="adminOpen = !adminOpen"
+              [disabled]="!deptCode"
+              title="医疗组档案、人员历史归属与整组轮换">医疗组管理</button>
     </div>
   </div>
 
@@ -117,6 +120,11 @@
   <div class="wl-loading-mask" *ngIf="loading && response" aria-hidden="true">
     <span class="wl-spinner"></span> 刷新中…
   </div>
+
+  <!-- V2 医疗组组织架构 / 人员历史归属 / 轮换 -->
+  <app-medical-group-admin *ngIf="adminOpen && deptCode"
+                           [deptCode]="deptCode"
+                           [editKey]="groupEditKey"></app-medical-group-admin>
 </div>
 
 <!-- 组别配置：原组别 → 显示名称 -->

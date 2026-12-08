@@ -7,12 +7,14 @@ import { AppRoutingModule } from './app-routing.module';
 import { AppComponent } from './app.component';
 import { PatientCardComponent } from './patient-card/patient-card.component';
 import { WorkloadComponent } from './workload/workload.component';
+import { MedicalGroupAdminComponent } from './workload/medical-group-admin.component';
 
 @NgModule({
   declarations: [
     AppComponent,
     PatientCardComponent,
-    WorkloadComponent
+    WorkloadComponent,
+    MedicalGroupAdminComponent
   ],
   imports: [
     BrowserModule,

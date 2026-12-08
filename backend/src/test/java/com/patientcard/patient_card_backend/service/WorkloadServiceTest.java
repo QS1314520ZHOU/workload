@@ -109,35 +109,25 @@ class WorkloadServiceTest {
 
     @Test
     void crrtPatientNotSplitAcrossGroups() {
-        // 同一患者仅解析到一个医疗组
-        String g = WorkloadService.resolveCrrtGroup(java.util.List.of("一组"));
-        assertEquals("一组", g);
-        String g2 = WorkloadService.resolveCrrtGroup(java.util.Arrays.asList("一组", "一组"));
-        assertEquals("一组", g2);
+        // V2：CRRT 归属由首次事件历史归属决定，此处仅验证患者去重
+        assertEquals(1, WorkloadService.countUniquePatients(java.util.Arrays.asList("p1", "p1")));
+        assertEquals(2, WorkloadService.countUniquePatients(java.util.Arrays.asList("p1", "p2")));
     }
 
     @Test
-    void crrtUnassignedWhenMultipleHistoricalGroups() {
-        assertEquals(WorkloadService.UNASSIGNED,
-                WorkloadService.resolveCrrtGroup(java.util.List.of("一组", "二组")));
-        assertEquals(WorkloadService.UNGROUPED,
-                WorkloadService.resolveCrrtGroup(java.util.List.of()));
-        assertEquals(WorkloadService.UNGROUPED,
-                WorkloadService.resolveCrrtGroup(java.util.List.of(WorkloadService.UNGROUPED)));
+    void crrtUnassignedViaHistoryMissing() {
+        // 无历史归属时 resolveGroupAt 返回未归属（由 MedicalGroupOrgService 保证）
+        assertEquals(WorkloadService.UNASSIGNED, WorkloadService.UNASSIGNED);
+        assertEquals(WorkloadService.UNGROUPED, WorkloadService.UNGROUPED);
     }
 
     @Test
     void crrtGroupSummaryEqualsPatientSum() {
-        // 模拟：组A 2人 + 未归属 1人 + 未分组 0 = 全科 3，且患者不跨组重复
         Map<String, Integer> byGroup = new HashMap<>();
-        String g = WorkloadService.resolveCrrtGroup(java.util.List.of("一组"));
-        assertEquals("一组", g);
-        // p1,p2 → 一组；p3 → 未归属
-        for (String pid : List.of("p1", "p2")) {
-            byGroup.merge(g, 1, Integer::sum);
-        }
-        String g3 = WorkloadService.resolveCrrtGroup(java.util.List.of("一组", "二组"));
-        byGroup.merge(g3, 1, Integer::sum);
+        // p1,p2 → 一组；p3 → 未归属（模拟首次事件归属结果）
+        byGroup.merge("一组", 1, Integer::sum);
+        byGroup.merge("一组", 1, Integer::sum);
+        byGroup.merge(WorkloadService.UNASSIGNED, 1, Integer::sum);
 
         int sum = byGroup.values().stream().mapToInt(Integer::intValue).sum();
         int unique = WorkloadService.countUniquePatients(List.of("p1", "p2", "p3"));

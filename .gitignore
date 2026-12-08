@@ -28,3 +28,6 @@ Thumbs.db
 
 # Local deploy configs (internal hosts / keys)
 backend/config/application-remote.yml
+
+frontend/node_modules/
+node_modules/
