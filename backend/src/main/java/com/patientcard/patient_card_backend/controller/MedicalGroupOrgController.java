@@ -184,6 +184,28 @@ public class MedicalGroupOrgController {
         }
     }
 
+    /** 运维：轮换/恢复操作状态查询（不删除历史） */
+    @GetMapping("/medical-group-assignments/rotation-ops/{dept}")
+    public ResponseEntity<?> rotationOps(@PathVariable String dept) {
+        try {
+            return ResponseEntity.ok(service.listRotationOps(dept));
+        } catch (Exception ex) {
+            return error(ex);
+        }
+    }
+
+    /** 运维：触发一次遗留操作恢复扫描 */
+    @PostMapping("/medical-group-assignments/recover")
+    public ResponseEntity<?> recover(@RequestHeader(value = "X-Group-Edit-Key", required = false) String key,
+                                     @RequestHeader(value = "X-Operator-Id", required = false) String operator) {
+        try {
+            requireWrite(key);
+            return ResponseEntity.ok(service.recoverIncompleteRotations(resolveOperator(operator)));
+        } catch (Exception ex) {
+            return error(ex);
+        }
+    }
+
     private static String str(Map<String, Object> m, String k) {
         Object v = m.get(k);
         return v == null ? null : String.valueOf(v);

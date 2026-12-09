@@ -49,6 +49,13 @@ public class MedicalGroupOrgService {
     @Value("${workload.rotation.max-duration-ms:300000}")
     private long maxDurationMs = 300_000L;
 
+    /** 恢复租约时长 / 自动恢复最大次数（超过转人工） */
+    @Value("${workload.rotation.recovery-lease-ms:60000}")
+    private long recoveryLeaseMs = 60_000L;
+
+    @Value("${workload.rotation.recovery-max-attempts:3}")
+    private int recoveryMaxAttempts = 3;
+
     private final MongoTemplate mongo;
     private final DepartmentGroupMappingService displayMapping;
     private final String editKey;
@@ -428,11 +435,16 @@ public class MedicalGroupOrgService {
             throw new IllegalArgumentException("预览未通过，禁止提交："
                     + preview.get("errors") + " / " + preview.get("conflicts"));
         }
-        // 优先使用调用方预览时返回的 assignmentSnapshots（支持「先预览后提交」防并发）
+        // 提交方若显式携带 assignmentSnapshots（含空列表），必须使用该快照做乐观锁；
+        // 未携带时用本次服务端预览快照。
         List<Map<String, Object>> snapshots;
-        if (body.get("assignmentSnapshots") instanceof List && !((List<?>) body.get("assignmentSnapshots")).isEmpty()) {
+        if (body.containsKey("assignmentSnapshots")) {
+            Object rawSnaps = body.get("assignmentSnapshots");
+            if (!(rawSnaps instanceof List)) {
+                throw new ConcurrentModificationException("assignmentSnapshots 格式无效，请重新预览");
+            }
             @SuppressWarnings("unchecked")
-            List<Map<String, Object>> clientSnaps = (List<Map<String, Object>>) body.get("assignmentSnapshots");
+            List<Map<String, Object>> clientSnaps = (List<Map<String, Object>>) rawSnaps;
             snapshots = clientSnaps;
         } else {
             @SuppressWarnings("unchecked")
@@ -467,8 +479,9 @@ public class MedicalGroupOrgService {
             }
             markOpLogOrFail(operationId, "pending", null);
 
-            // ---- 3) applying：预检 + revision 乐观锁 ----
+            // ---- 3) applying：预检 + assignmentSnapshots 完整乐观锁 ----
             markOpLogOrFail(operationId, "applying", null);
+            validateSnapshotsAgainstCurrent(snapshots, rotations, deptCode, effectiveFrom);
             Map<String, Document> currentByDoctor = new LinkedHashMap<>();
             for (Map<String, Object> r : rotations) {
                 String doctorId = requireCode(str(r, "doctorId"));
@@ -499,17 +512,6 @@ public class MedicalGroupOrgService {
                             String.valueOf(current.get("_id")));
                 } else {
                     assertNoOverlap(deptCode, doctorId, effectiveFrom, null, null);
-                }
-                // 预览快照 revision 与当前一致
-                Map<String, Object> snap = findSnapshot(snapshots, doctorId);
-                if (current != null && snap != null) {
-                    Object snapRev = snap.get("revision");
-                    Object curRev = current.get("revision");
-                    if (snapRev != null && curRev != null
-                            && ((Number) snapRev).longValue() != ((Number) curRev).longValue()) {
-                        throw new ConcurrentModificationException(
-                                "医生 " + doctorId + " 归属已被修改，请重新预览后再提交");
-                    }
                 }
             }
 
@@ -613,17 +615,130 @@ public class MedicalGroupOrgService {
     }
 
     /**
+     * P0-3：assignmentSnapshots 完整性与乐观锁校验。
+     * 每名轮换医生必须有且仅有一个快照；assignmentId/revision/groupCode/区间必须与当前一致。
+     * 任一失败 → ConcurrentModificationException（重新预览），不写业务数据。
+     */
+    private void validateSnapshotsAgainstCurrent(List<Map<String, Object>> snapshots,
+                                                 List<Map<String, Object>> rotations,
+                                                 String deptCode,
+                                                 Date effectiveFrom) {
+        if (snapshots == null || snapshots.isEmpty()) {
+            throw new ConcurrentModificationException("缺少 assignmentSnapshots，无法乐观锁提交，请重新预览");
+        }
+        Map<String, Map<String, Object>> snapByDoctor = new HashMap<>();
+        for (Map<String, Object> s : snapshots) {
+            String did = str(s, "doctorId");
+            if (did == null || did.isBlank()) {
+                throw new ConcurrentModificationException("快照缺少 doctorId，请重新预览");
+            }
+            if (snapByDoctor.put(did.trim(), s) != null) {
+                throw new ConcurrentModificationException("快照存在重复 doctorId：" + did + "，请重新预览");
+            }
+        }
+        Set<String> rotationDoctors = new HashSet<>();
+        for (Map<String, Object> r : rotations) {
+            String did = requireCode(str(r, "doctorId"));
+            rotationDoctors.add(did);
+            if (!snapByDoctor.containsKey(did)) {
+                throw new ConcurrentModificationException("医生 " + did + " 缺少预览快照，请重新预览");
+            }
+        }
+        if (snapByDoctor.size() != rotationDoctors.size()) {
+            throw new ConcurrentModificationException("快照与本次轮换人员不一致，请重新预览");
+        }
+
+        for (String doctorId : rotationDoctors) {
+            Map<String, Object> snap = snapByDoctor.get(doctorId);
+            Document current = findActiveAssignment(deptCode, doctorId, effectiveFrom);
+            Object snapAssignId = snap.get("assignmentId");
+            boolean snapHasAssign = snapAssignId != null && !String.valueOf(snapAssignId).isBlank()
+                    && !"null".equals(String.valueOf(snapAssignId));
+
+            if (!snapHasAssign) {
+                if (current != null) {
+                    throw new ConcurrentModificationException(
+                            "医生 " + doctorId + " 预览时无归属，提交时出现新归属，请重新预览");
+                }
+                continue;
+            }
+            if (current == null) {
+                throw new ConcurrentModificationException(
+                        "医生 " + doctorId + " 预览时存在归属，提交时已被删除或失效，请重新预览");
+            }
+            String curId = String.valueOf(current.get("_id"));
+            if (!String.valueOf(snapAssignId).equals(curId)) {
+                throw new ConcurrentModificationException(
+                        "医生 " + doctorId + " assignmentId 不一致，请重新预览");
+            }
+            Object snapRev = snap.get("revision");
+            Object curRev = current.get("revision");
+            if (snapRev == null || curRev == null
+                    || ((Number) snapRev).longValue() != ((Number) curRev).longValue()) {
+                throw new ConcurrentModificationException(
+                        "医生 " + doctorId + " revision 不一致，请重新预览");
+            }
+            String snapGroup = str(snap, "groupCode");
+            String curGroup = current.getString("groupCode");
+            if (snapGroup != null && curGroup != null && !snapGroup.equals(curGroup)) {
+                throw new ConcurrentModificationException(
+                        "医生 " + doctorId + " groupCode 不一致，请重新预览");
+            }
+            // 有效区间与快照一致
+            Object snapFrom = snap.get("effectiveFrom");
+            Object snapTo = snap.get("effectiveTo");
+            Date curFrom = (Date) current.get("effectiveFrom");
+            Date curTo = (Date) current.get("effectiveTo");
+            if (snapFrom != null && curFrom != null && !fmtDateEq(snapFrom, curFrom)) {
+                throw new ConcurrentModificationException(
+                        "医生 " + doctorId + " effectiveFrom 已变化，请重新预览");
+            }
+            if (snapTo != null || curTo != null) {
+                boolean snapNull = snapTo == null || "null".equals(String.valueOf(snapTo));
+                boolean curNull = curTo == null;
+                if (snapNull != curNull) {
+                    throw new ConcurrentModificationException(
+                            "医生 " + doctorId + " effectiveTo 已变化，请重新预览");
+                }
+                if (!snapNull && !curNull && !fmtDateEq(snapTo, curTo)) {
+                    throw new ConcurrentModificationException(
+                            "医生 " + doctorId + " effectiveTo 已变化，请重新预览");
+                }
+            }
+        }
+    }
+
+    private static boolean fmtDateEq(Object snapVal, Date cur) {
+        if (cur == null) return false;
+        if (snapVal instanceof Date) return ((Date) snapVal).equals(cur);
+        try {
+            Date d = parseShanghai(String.valueOf(snapVal));
+            return d != null && d.equals(cur);
+        } catch (Exception ex) {
+            return String.valueOf(snapVal).equals(fmt(cur));
+        }
+    }
+
+    /**
      * 按 rotationId 查询实际已关闭/已创建记录并回滚（不依赖 closedIds/createdIds 数组）。
+     * @param recoveryOwner 非空时每步校验 opLog.recoveryOwner，防止过期恢复实例继续写
      * @return true 表示已完整恢复
      */
-    private boolean rollbackByRotationId(String operationId, String deptCode, String operator, RuntimeException cause) {
+    private boolean rollbackByRotationId(String operationId, String deptCode, String operator,
+                                         RuntimeException cause, String recoveryOwner) {
         boolean ok = true;
         try {
-            // 恢复前若仍有有效锁且非本 op，不介入（本路径在 finally 前，锁应仍属本 op）
+            if (recoveryOwner != null && !ownerStillHolds(operationId, recoveryOwner)) {
+                log.warn("恢复 owner 已变更，中止回滚 op={}", operationId);
+                return false;
+            }
             List<Document> closed = mongo.find(Query.query(
                             Criteria.where("rotationId").is(operationId).and("status").is("ended")),
                     Document.class, COLL_ASSIGN);
             for (Document cur : closed) {
+                if (recoveryOwner != null && !ownerStillHolds(operationId, recoveryOwner)) {
+                    return false;
+                }
                 try {
                     Update ru = new Update()
                             .set("effectiveTo", cur.get("prevEffectiveTo"))
@@ -634,7 +749,6 @@ public class MedicalGroupOrgService {
                             .unset("prevRevision")
                             .set("updatedBy", operator)
                             .set("updatedAt", new Date());
-                    // 仅当仍是本次 rotation 关闭的
                     mongo.updateFirst(Query.query(Criteria.where("_id").is(cur.get("_id"))
                                     .and("rotationId").is(operationId)),
                             ru, COLL_ASSIGN);
@@ -643,17 +757,16 @@ public class MedicalGroupOrgService {
                     log.error("回滚关闭区间失败 op={} id={}", operationId, cur.get("_id"), e);
                 }
             }
-            List<Document> created = mongo.find(Query.query(
-                            Criteria.where("rotationId").is(operationId).and("status").is("active")
-                                    .and("prevEffectiveTo").exists(false)),
-                    Document.class, COLL_ASSIGN);
-            // 新建记录特征：有 rotationId 且无 prevStatus（关闭记录才有 prevStatus）
-            created = mongo.find(Query.query(
+            List<Document> allWithRot = mongo.find(Query.query(
                             Criteria.where("rotationId").is(operationId)),
                     Document.class, COLL_ASSIGN);
-            for (Document d : created) {
-                if (d.get("prevStatus") != null || d.get("prevEffectiveTo") != null) {
-                    continue; // 这是被关闭的旧记录，上面已处理
+            for (Document d : allWithRot) {
+                // 关闭记录带 prevStatus；新建记录无 prevStatus
+                if (d.get("prevStatus") != null) {
+                    continue;
+                }
+                if (recoveryOwner != null && !ownerStillHolds(operationId, recoveryOwner)) {
+                    return false;
                 }
                 try {
                     mongo.remove(Query.query(Criteria.where("_id").is(d.get("_id"))
@@ -664,28 +777,42 @@ public class MedicalGroupOrgService {
                 }
             }
             assignCache.remove(deptCode);
-            markOpLog(operationId, ok ? "rolled_back" : "failed",
-                    cause == null ? null : cause.getMessage());
-            if (!ok) {
-                // 人工处理标志
-                try {
-                    mongo.updateFirst(Query.query(Criteria.where("_id").is(operationId)),
-                            new Update().set("manualInterventionRequired", true)
-                                    .set("error", cause == null ? "rollback incomplete" : cause.getMessage())
-                                    .set("updatedAt", new Date()),
-                            COLL_ROTATION_OPS);
-                } catch (Exception ignore) {
-                    // noop
+            if (recoveryOwner == null) {
+                // 正常轮换失败路径：由本方法落最终状态
+                markOpLog(operationId, ok ? "rolled_back" : "failed",
+                        cause == null ? null : cause.getMessage());
+                if (!ok) {
+                    try {
+                        mongo.updateFirst(Query.query(Criteria.where("_id").is(operationId)),
+                                new Update().set("manualInterventionRequired", true)
+                                        .set("error", cause == null ? "rollback incomplete" : cause.getMessage())
+                                        .set("updatedAt", new Date()),
+                                COLL_ROTATION_OPS);
+                    } catch (Exception ignore) {
+                        // noop
+                    }
                 }
+                audit(deptCode, "BATCH_ROTATION_FAIL", operationId, operator,
+                        (ok ? "rolled_back: " : "failed: ") + (cause == null ? "" : cause.getMessage()));
             }
-            audit(deptCode, "BATCH_ROTATION_FAIL", operationId, operator,
-                    (ok ? "rolled_back: " : "failed: ") + (cause == null ? "" : cause.getMessage()));
             return ok;
         } catch (Exception ex) {
             log.error("按 rotationId 回滚失败 op={}", operationId, ex);
-            markOpLog(operationId, "failed", ex.getMessage());
+            if (recoveryOwner == null) {
+                markOpLog(operationId, "failed", ex.getMessage());
+            }
             return false;
         }
+    }
+
+    private boolean rollbackByRotationId(String operationId, String deptCode, String operator, RuntimeException cause) {
+        return rollbackByRotationId(operationId, deptCode, operator, cause, null);
+    }
+
+    private boolean ownerStillHolds(String operationId, String owner) {
+        Document d = mongo.findOne(Query.query(Criteria.where("_id").is(operationId)),
+                Document.class, COLL_ROTATION_OPS);
+        return d != null && owner.equals(d.getString("recoveryOwner"));
     }
 
     /** 关键日志写入：失败必须抛出，禁止继续业务写入 */
@@ -726,68 +853,220 @@ public class MedicalGroupOrgService {
     }
 
     /**
-     * 扫描遗留 pending/applying 操作并按 rotationId 恢复。
-     * 恢复前检查锁：若他方仍持有有效锁则跳过。
-     * 重复恢复幂等：已 rolled_back/applied/failed 不再处理。
+     * 扫描遗留 pending / applying / 已超时 recovering，按 rotationId 恢复。
+     * P0-1：recovering 租约超时可重新认领；每次步骤校验 recoveryOwner。
+     * P0-2：先获取科室级恢复锁（独立 UUID），再认领与恢复。
      */
     public Map<String, Object> recoverIncompleteRotations(String operator) {
+        Date now = new Date();
+        Date leaseCutoff = new Date(now.getTime() - recoveryLeaseMs);
+        // pending / applying / 租约已过期的 recovering
         List<Document> ops = mongo.find(Query.query(
-                        Criteria.where("status").in("pending", "applying")),
+                        new org.springframework.data.mongodb.core.query.Criteria().orOperator(
+                                Criteria.where("status").in("pending", "applying"),
+                                new org.springframework.data.mongodb.core.query.Criteria().andOperator(
+                                        Criteria.where("status").is("recovering"),
+                                        new org.springframework.data.mongodb.core.query.Criteria().orOperator(
+                                                Criteria.where("recoveryLeaseUntil").lt(now),
+                                                Criteria.where("recoveryLeaseUntil").is(null)
+                                        )
+                                )
+                        )),
                 Document.class, COLL_ROTATION_OPS);
         int recovered = 0;
         int skipped = 0;
         int failed = 0;
+        int manual = 0;
         List<String> details = new ArrayList<>();
+
+        // 按科室分组处理，每科室先抢恢复锁
+        Map<String, List<Document>> byDept = new LinkedHashMap<>();
         for (Document op : ops) {
-            String opId = op.getString("_id");
             String dept = op.getString("deptCode");
-            // 检查锁：有效锁且非本 op → 不介入
-            Document lock = mongo.findOne(Query.query(Criteria.where("_id").is(dept)),
-                    Document.class, COLL_LOCK);
-            if (lock != null) {
-                Date until = (Date) lock.get("lockedUntil");
-                boolean held = until == null || until.after(new Date());
-                String holder = lock.getString("operationId");
-                if (held && holder != null && !holder.equals(opId)) {
-                    skipped++;
-                    details.add(opId + ": skipped lock held by " + holder);
-                    continue;
+            if (dept == null) continue;
+            byDept.computeIfAbsent(dept, k -> new ArrayList<>()).add(op);
+        }
+
+        for (Map.Entry<String, List<Document>> e : byDept.entrySet()) {
+            String dept = e.getKey();
+            String recoveryOpId = UUID.randomUUID().toString();
+            try {
+                acquireLock(dept, recoveryOpId, "recovery:" + operator);
+            } catch (ConcurrentModificationException locked) {
+                skipped += e.getValue().size();
+                for (Document op : e.getValue()) {
+                    details.add(op.getString("_id") + ": skipped dept lock held");
                 }
-            }
-            // 状态 CAS，防止两个恢复进程同时处理
-            var cas = mongo.updateFirst(
-                    Query.query(Criteria.where("_id").is(opId).and("status").in("pending", "applying")),
-                    new Update().set("status", "recovering").set("updatedAt", new Date()),
-                    COLL_ROTATION_OPS);
-            if (cas.getMatchedCount() == 0) {
-                skipped++;
-                details.add(opId + ": skipped already claimed");
                 continue;
             }
+            long lastRenew = System.currentTimeMillis();
             try {
-                boolean ok = rollbackByRotationId(opId, dept, operator, null);
-                if (ok) {
-                    recovered++;
-                    details.add(opId + ": recovered");
-                } else {
-                    failed++;
-                    details.add(opId + ": recovery failed");
+                for (Document op : e.getValue()) {
+                    String opId = op.getString("_id");
+                    if (System.currentTimeMillis() - lastRenew >= renewIntervalMs) {
+                        if (!renewLock(dept, recoveryOpId)) {
+                            failed += 1;
+                            details.add(opId + ": recovery lock renew failed, abort");
+                            break;
+                        }
+                        lastRenew = System.currentTimeMillis();
+                    }
+                    try {
+                        int outcome = claimAndRecoverOne(opId, dept, operator, recoveryOpId);
+                        if (outcome == 1) recovered++;
+                        else if (outcome == 0) skipped++;
+                        else failed++;
+                        details.add(opId + ": outcome=" + outcome);
+                    } catch (Exception ex) {
+                        failed++;
+                        details.add(opId + ": error " + ex.getMessage());
+                    }
                 }
-            } catch (Exception ex) {
-                failed++;
-                details.add(opId + ": error " + ex.getMessage());
-                markOpLog(opId, "failed", ex.getMessage());
+            } finally {
+                releaseLock(dept, recoveryOpId);
             }
         }
+
+        // 统计 manual 标志
+        manual = (int) mongo.count(Query.query(
+                Criteria.where("manualInterventionRequired").is(true)), COLL_ROTATION_OPS);
+
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("scanned", ops.size());
         result.put("recovered", recovered);
         result.put("skipped", skipped);
         result.put("failed", failed);
+        result.put("manualInterventionCount", manual);
         result.put("details", details);
         result.put("transactionNote",
                 "standalone MongoDB 无多文档事务；恢复为应用层按 rotationId 回滚，非事务原子性");
         return result;
+    }
+
+    /**
+     * CAS 认领单个操作并恢复。
+     * @return 1=recovered, 0=skipped, -1=failed
+     */
+    private int claimAndRecoverOne(String opId, String dept, String operator, String recoveryOwner) {
+        Document current = mongo.findOne(Query.query(Criteria.where("_id").is(opId)),
+                Document.class, COLL_ROTATION_OPS);
+        if (current == null) return 0;
+        String status = current.getString("status");
+        if (!"pending".equals(status) && !"applying".equals(status) && !"recovering".equals(status)) {
+            return 0;
+        }
+        int attempts = current.get("recoveryAttemptCount") == null
+                ? 0 : ((Number) current.get("recoveryAttemptCount")).intValue();
+        if (attempts >= recoveryMaxAttempts) {
+            markOpLog(opId, "failed", "超过自动恢复最大次数 recovery-max-attempts=" + recoveryMaxAttempts);
+            mongo.updateFirst(Query.query(Criteria.where("_id").is(opId)),
+                    new Update().set("manualInterventionRequired", true)
+                            .set("recoveryUpdatedAt", new Date()),
+                    COLL_ROTATION_OPS);
+            return -1;
+        }
+
+        Date leaseUntil = new Date(System.currentTimeMillis() + recoveryLeaseMs);
+        // CAS 认领：pending/applying → recovering；或超时 recovering 重新认领
+        org.springframework.data.mongodb.core.query.Criteria claim = new org.springframework.data.mongodb.core.query.Criteria()
+                .and("_id").is(opId)
+                .andOperator(new org.springframework.data.mongodb.core.query.Criteria().orOperator(
+                        Criteria.where("status").in("pending", "applying"),
+                        new org.springframework.data.mongodb.core.query.Criteria().andOperator(
+                                Criteria.where("status").is("recovering"),
+                                new org.springframework.data.mongodb.core.query.Criteria().orOperator(
+                                        Criteria.where("recoveryLeaseUntil").lt(new Date()),
+                                        Criteria.where("recoveryLeaseUntil").is(null)
+                                )
+                        )
+                ));
+        Update claimUp = new Update()
+                .set("status", "recovering")
+                .set("recoveryOwner", recoveryOwner)
+                .set("recoveryStartedAt", new Date())
+                .set("recoveryLeaseUntil", leaseUntil)
+                .set("recoveryAttemptCount", attempts + 1)
+                .set("recoveryUpdatedAt", new Date())
+                .set("updatedAt", new Date());
+        if (mongo.updateFirst(Query.query(claim), claimUp, COLL_ROTATION_OPS).getMatchedCount() == 0) {
+            return 0;
+        }
+
+        // 步骤前再确认 owner 未变
+        Document claimed = mongo.findOne(Query.query(Criteria.where("_id").is(opId)),
+                Document.class, COLL_ROTATION_OPS);
+        if (claimed == null || !recoveryOwner.equals(claimed.getString("recoveryOwner"))) {
+            return 0;
+        }
+
+        boolean ok = rollbackByRotationId(opId, dept, operator, null, recoveryOwner);
+        if (ok) {
+            markRecoveryOwner(opId, recoveryOwner, "rolled_back", null, false);
+            return 1;
+        }
+        markRecoveryOwner(opId, recoveryOwner, "failed", "恢复失败", true);
+        return -1;
+    }
+
+    private void markRecoveryOwner(String opId, String owner, String status, String error, boolean manual) {
+        try {
+            Document claimed = mongo.findOne(Query.query(Criteria.where("_id").is(opId)),
+                    Document.class, COLL_ROTATION_OPS);
+            if (claimed == null || !owner.equals(claimed.getString("recoveryOwner"))) {
+                log.warn("跳过状态更新：owner 不匹配 op={}", opId);
+                return;
+            }
+            Update u = new Update().set("status", status)
+                    .set("recoveryUpdatedAt", new Date())
+                    .set("updatedAt", new Date())
+                    .unset("recoveryLeaseUntil");
+            if (error != null) u.set("error", error);
+            if (manual) u.set("manualInterventionRequired", true);
+            mongo.updateFirst(Query.query(Criteria.where("_id").is(opId)
+                    .and("recoveryOwner").is(owner)), u, COLL_ROTATION_OPS);
+        } catch (Exception ex) {
+            log.error("markRecoveryOwner failed op={}", opId, ex);
+        }
+    }
+
+    /** 运维查询：不删除历史 rotationOps */
+    public Map<String, Object> listRotationOps(String dept) {
+        Criteria c = Criteria.where("deptCode").is(DepartmentGroupMappingService.deptCode(dept));
+        List<Document> docs = mongo.find(Query.query(c)
+                        .with(org.springframework.data.domain.Sort.by(
+                                org.springframework.data.domain.Sort.Direction.DESC, "createdAt"))
+                        .limit(200),
+                Document.class, COLL_ROTATION_OPS);
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (Document d : docs) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("operationId", d.getString("_id"));
+            m.put("rotationId", d.getString("_id"));
+            m.put("deptCode", d.getString("deptCode"));
+            m.put("status", d.getString("status"));
+            m.put("recoveryAttemptCount", d.get("recoveryAttemptCount"));
+            m.put("recoveryOwner", d.getString("recoveryOwner"));
+            m.put("recoveryUpdatedAt", fmt((Date) d.get("recoveryUpdatedAt")));
+            m.put("error", d.getString("error"));
+            m.put("manualInterventionRequired", Boolean.TRUE.equals(d.get("manualInterventionRequired")));
+            m.put("createdAt", fmt((Date) d.get("createdAt")));
+            m.put("updatedAt", fmt((Date) d.get("updatedAt")));
+            items.add(m);
+        }
+        long recoveringTimeout = mongo.count(Query.query(
+                Criteria.where("deptCode").is(dept).and("status").is("recovering")
+                        .and("recoveryLeaseUntil").lt(new Date())), COLL_ROTATION_OPS);
+        long failed = mongo.count(Query.query(
+                Criteria.where("deptCode").is(dept).and("status").is("failed")), COLL_ROTATION_OPS);
+        long manual = mongo.count(Query.query(
+                Criteria.where("deptCode").is(dept)
+                        .and("manualInterventionRequired").is(true)), COLL_ROTATION_OPS);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("items", items);
+        out.put("recoveringTimedOut", recoveringTimeout);
+        out.put("failedCount", failed);
+        out.put("manualInterventionCount", manual);
+        return out;
     }
 
     public Map<String, Object> previewRotation(Map<String, Object> body) {
@@ -820,7 +1099,8 @@ public class MedicalGroupOrgService {
         List<String> conflicts = new ArrayList<>();
         List<String> errors = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
-        List<Map<String, Object>> assignmentSnapshots = new ArrayList<>();
+        // 仅保存生效点归属 Document，稍后为每位轮换医生生成快照
+        Map<String, Document> activeAssignByDoctor = new HashMap<>();
 
         // 生效点完整人员分布（来自归属库）
         Map<String, String> doctorCurrentGroup = new HashMap<>(); // doctorId -> groupCode
@@ -847,13 +1127,7 @@ public class MedicalGroupOrgService {
                     }
                     doctorCurrentGroup.put(did, gc);
                     doctorCurrentName.put(did, dname == null ? did : dname);
-                    // 乐观锁快照：预览时记录 id+revision
-                    Map<String, Object> snap = new LinkedHashMap<>();
-                    snap.put("doctorId", did);
-                    snap.put("assignmentId", String.valueOf(a.get("_id")));
-                    snap.put("revision", a.get("revision"));
-                    snap.put("groupCode", gc);
-                    assignmentSnapshots.add(snap);
+                    activeAssignByDoctor.put(did, a);
                     String gname = groupDocs.containsKey(gc)
                             ? nameAt(groupDocs.get(gc), ref) : gc;
                     if (gname == null || gname.isBlank()) gname = gc;
@@ -985,6 +1259,32 @@ public class MedicalGroupOrgService {
         result.put("valid", errors.isEmpty() && conflicts.isEmpty());
         result.put("doctorCount", rotations.size());
         result.put("duplicateDoctors", batchDoctors.size() != rotations.size());
+        // 为本次 rotations 每位医生生成恰好一条快照（含无归属）
+        List<Map<String, Object>> assignmentSnapshots = new ArrayList<>();
+        Set<String> snapDoctors = new HashSet<>();
+        for (Map<String, Object> r : rotations) {
+            String did = str(r, "doctorId");
+            if (did == null || did.isBlank()) continue;
+            did = did.trim();
+            if (!snapDoctors.add(did)) continue;
+            Map<String, Object> snap = new LinkedHashMap<>();
+            snap.put("doctorId", did);
+            Document a = activeAssignByDoctor.get(did);
+            if (a != null) {
+                snap.put("assignmentId", String.valueOf(a.get("_id")));
+                snap.put("revision", a.get("revision"));
+                snap.put("groupCode", a.getString("groupCode"));
+                snap.put("effectiveFrom", fmt((Date) a.get("effectiveFrom")));
+                snap.put("effectiveTo", fmt((Date) a.get("effectiveTo")));
+            } else {
+                snap.put("assignmentId", null);
+                snap.put("revision", null);
+                snap.put("groupCode", null);
+                snap.put("effectiveFrom", null);
+                snap.put("effectiveTo", null);
+            }
+            assignmentSnapshots.add(snap);
+        }
         result.put("assignmentSnapshots", assignmentSnapshots);
         result.put("previewGeneratedAt", fmt(new Date()));
         return result;
