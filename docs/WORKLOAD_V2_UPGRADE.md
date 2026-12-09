@@ -3,7 +3,7 @@
 ## 升级步骤
 
 1. 备份 SmartCare 库（只新增集合，不改 patient）。
-2. 部署新 JAR（`backend/target/patient-card-*.jar`）。
+2. 部署新 JAR（`backend/target/workload-2.0.0.jar`）。
 3. 确认 `overview.group-mapping.edit-key` 已配置（管理写口令）。
 4. 前端：`npm run build` 产物或使用后端托管静态页。
 5. 打开工作量页 →「医疗组管理」：

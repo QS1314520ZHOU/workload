@@ -111,7 +111,7 @@ GET /api/workload/medical-groups?deptCode={code}&startTime={ISO或yyyy-MM-dd HH:
 cd backend
 mvn -DskipTests clean package
 # 将医院 config/application.yml 放到 JAR 同级 config/
-java -jar target/patient-card-0.0.10.jar --spring.config.additional-location=file:$PWD/config/
+java -jar target/workload-2.0.0.jar --spring.config.additional-location=file:$PWD/config/
 
 # 前端（可选，静态页由后端托管 overview）
 cd frontend

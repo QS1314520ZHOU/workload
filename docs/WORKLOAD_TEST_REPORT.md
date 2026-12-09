@@ -1,6 +1,6 @@
 # WORKLOAD_TEST_REPORT.md
 
-测试环境：本地 MongoDB `127.0.0.1:27017`（SmartCare + DataCenter）；后端 JAR `patient-card-0.0.10.jar` 端口 `18088`；JDK 15；测试日期 2026-12-08。
+测试环境：本地 MongoDB `127.0.0.1:27017`（SmartCare + DataCenter）；后端 JAR `workload-2.0.0.jar` 端口 `18088`；JDK 15；测试日期 2026-12-08。
 
 ## 1. 编译 / 单测
 
