@@ -75,7 +75,7 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
-                    <mainClass>com.patientcard.patient_card_backend.DemoApplication</mainClass>
+                    <mainClass>com.workload.WorkloadApplication</mainClass>
                 </configuration>
                 <executions>
                     <execution>

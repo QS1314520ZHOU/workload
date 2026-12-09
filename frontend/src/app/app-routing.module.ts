@@ -1,12 +1,12 @@
 import { NgModule } from '@angular/core';
 import { RouterModule, Routes } from '@angular/router';
 
-import { PatientCardComponent } from './patient-card/patient-card.component';
 import { WorkloadComponent } from './workload/workload.component';
 
 const routes: Routes = [
+  { path: '', component: WorkloadComponent },
   { path: 'workload', component: WorkloadComponent },
-  { path: '**', component: PatientCardComponent }
+  { path: '**', component: WorkloadComponent }
 ];
 
 @NgModule({
