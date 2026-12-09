@@ -101,7 +101,40 @@
   <!-- C 轮换计划 -->
   <section *ngIf="tab==='rotation'" class="mg-panel">
     <div class="mg-card">
-      <h4>批量整组轮换 / 个人调组</h4>
+      <h4>整组轮换（原组 → 目标组）</h4>
+      <div class="mg-form-row">
+        <label>生效日 <input type="date" [(ngModel)]="groupRotFrom" /></label>
+        <select [(ngModel)]="groupRotFromCode">
+          <option value="">原医疗组</option>
+          <option *ngFor="let g of groups" [value]="g.groupCode">{{ g.currentName || g.groupCode }}</option>
+        </select>
+        <select [(ngModel)]="groupRotToCode">
+          <option value="">目标医疗组</option>
+          <option *ngFor="let g of groups" [value]="g.groupCode">{{ g.currentName || g.groupCode }}</option>
+        </select>
+        <input [(ngModel)]="groupRotReason" placeholder="变更原因" maxlength="100" />
+        <button type="button" (click)="loadGroupRotationMembers()"
+                [disabled]="groupRotLoading || !groupRotFrom || !groupRotFromCode">加载原组人员</button>
+        <button type="button" class="primary" (click)="useGroupRotationAsBatch()"
+                [disabled]="!editingEnabled || !groupRotMembers.length || !groupRotToCode">生成预览并提交</button>
+      </div>
+      <table class="mg-table" *ngIf="groupRotMembers.length">
+        <thead>
+          <tr><th>医生ID</th><th>姓名</th><th>原组</th><th></th></tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let m of groupRotMembers; let i = index">
+            <td>{{ m.doctorId }}</td>
+            <td>{{ m.doctorName }}</td>
+            <td>{{ groupRotFromCode }}</td>
+            <td><button type="button" (click)="removeGroupRotMember(i)">移除</button></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="mg-card">
+      <h4>个人调组 / 手工批量医生调组</h4>
       <div class="mg-form-row">
         <label>生效日 <input type="date" [(ngModel)]="rotFrom" /></label>
         <input [(ngModel)]="rotReason" placeholder="变更原因" maxlength="100" />
@@ -137,22 +170,29 @@
     </div>
 
     <div class="mg-card" *ngIf="previewOpen && previewData">
-      <h4>确认前预览</h4>
+      <h4>确认前预览（后端计算完整前后分布）</h4>
       <p>生效时间：{{ previewData['effectiveFrom'] }}</p>
       <p>涉及医生：{{ previewData['doctorCount'] }} 人</p>
+      <p class="mg-err" *ngIf="previewErrors().length">
+        校验错误：{{ previewErrors().join('；') }}
+      </p>
+      <p class="mg-err" *ngIf="previewConflicts().length">
+        冲突：{{ previewConflicts().join('；') }}
+      </p>
       <div class="mg-preview-grid">
         <div>
-          <h5>调整前（涉及原组）</h5>
+          <h5>调整前完整分布</h5>
           <pre>{{ previewData['before'] | json }}</pre>
         </div>
         <div>
-          <h5>调整后（涉及新组）</h5>
+          <h5>调整后完整分布</h5>
           <pre>{{ previewData['after'] | json }}</pre>
         </div>
       </div>
       <div class="mg-actions">
         <button type="button" (click)="previewOpen=false">取消</button>
-        <button type="button" class="primary" (click)="confirmRotation()" [disabled]="!editingEnabled">确认保存轮换</button>
+        <button type="button" class="primary" (click)="confirmRotation()"
+                [disabled]="!editingEnabled || previewData['valid']===false">确认保存轮换</button>
       </div>
     </div>
   </section>

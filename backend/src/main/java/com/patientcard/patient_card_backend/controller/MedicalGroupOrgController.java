@@ -15,6 +15,7 @@ import java.util.Map;
 /**
  * 医疗组档案与人员归属管理。
  * 写操作复用 overview.group-mapping.edit-key（X-Group-Edit-Key）。
+ * P1-3：操作人优先取 X-Operator-Id（当前项目无 SSO，标记为待接入，前端传入仅作审计备注，非可信身份）。
  */
 @Slf4j
 @RestController
@@ -40,6 +41,18 @@ public class MedicalGroupOrgController {
         }
     }
 
+    /**
+     * P1-3：无 SSO 时操作人 = header 或占位。
+     * 待接入正式登录后改为服务端会话用户，不得仅信任前端姓名。
+     */
+    private String resolveOperator(String operatorHeader) {
+        if (operatorHeader != null && !operatorHeader.isBlank()
+                && operatorHeader.trim().length() <= 100) {
+            return operatorHeader.trim() + "(untrusted-header)";
+        }
+        return "edit-key-operator(sso-pending)";
+    }
+
     // ---------- 医疗组档案 ----------
 
     @GetMapping("/medical-groups/{dept}")
@@ -57,12 +70,13 @@ public class MedicalGroupOrgController {
 
     @PostMapping("/medical-groups")
     public ResponseEntity<?> createGroup(@RequestBody Map<String, Object> body,
-                                         @RequestHeader(value = "X-Group-Edit-Key", required = false) String key) {
+                                         @RequestHeader(value = "X-Group-Edit-Key", required = false) String key,
+                                         @RequestHeader(value = "X-Operator-Id", required = false) String operator) {
         try {
             requireWrite(key);
             return ResponseEntity.ok(service.createGroup(
                     str(body, "deptCode"), str(body, "groupCode"), str(body, "groupName"),
-                    str(body, "effectiveFrom"), "edit-key-operator"));
+                    str(body, "effectiveFrom"), resolveOperator(operator)));
         } catch (Exception ex) {
             return error(ex);
         }
@@ -71,13 +85,14 @@ public class MedicalGroupOrgController {
     @PutMapping("/medical-groups/{id}")
     public ResponseEntity<?> updateGroup(@PathVariable String id,
                                          @RequestBody Map<String, Object> body,
-                                         @RequestHeader(value = "X-Group-Edit-Key", required = false) String key) {
+                                         @RequestHeader(value = "X-Group-Edit-Key", required = false) String key,
+                                         @RequestHeader(value = "X-Operator-Id", required = false) String operator) {
         try {
             requireWrite(key);
             Long revision = body.get("revision") == null ? null : ((Number) body.get("revision")).longValue();
             return ResponseEntity.ok(service.updateGroup(id, revision,
                     str(body, "groupName"), str(body, "effectiveFrom"),
-                    str(body, "status"), "edit-key-operator"));
+                    str(body, "status"), resolveOperator(operator)));
         } catch (Exception ex) {
             return error(ex);
         }
@@ -115,10 +130,11 @@ public class MedicalGroupOrgController {
 
     @PostMapping("/medical-group-assignments")
     public ResponseEntity<?> create(@RequestBody Map<String, Object> body,
-                                    @RequestHeader(value = "X-Group-Edit-Key", required = false) String key) {
+                                    @RequestHeader(value = "X-Group-Edit-Key", required = false) String key,
+                                    @RequestHeader(value = "X-Operator-Id", required = false) String operator) {
         try {
             requireWrite(key);
-            return ResponseEntity.ok(service.createAssignment(body, "edit-key-operator"));
+            return ResponseEntity.ok(service.createAssignment(body, resolveOperator(operator)));
         } catch (Exception ex) {
             return error(ex);
         }
@@ -127,11 +143,12 @@ public class MedicalGroupOrgController {
     @PutMapping("/medical-group-assignments/{id}")
     public ResponseEntity<?> update(@PathVariable String id,
                                     @RequestBody Map<String, Object> body,
-                                    @RequestHeader(value = "X-Group-Edit-Key", required = false) String key) {
+                                    @RequestHeader(value = "X-Group-Edit-Key", required = false) String key,
+                                    @RequestHeader(value = "X-Operator-Id", required = false) String operator) {
         try {
             requireWrite(key);
             Long revision = body.get("revision") == null ? null : ((Number) body.get("revision")).longValue();
-            return ResponseEntity.ok(service.updateAssignment(id, revision, body, "edit-key-operator"));
+            return ResponseEntity.ok(service.updateAssignment(id, revision, body, resolveOperator(operator)));
         } catch (Exception ex) {
             return error(ex);
         }
@@ -139,10 +156,11 @@ public class MedicalGroupOrgController {
 
     @PostMapping("/medical-group-assignments/batch-rotation")
     public ResponseEntity<?> batchRotation(@RequestBody Map<String, Object> body,
-                                           @RequestHeader(value = "X-Group-Edit-Key", required = false) String key) {
+                                           @RequestHeader(value = "X-Group-Edit-Key", required = false) String key,
+                                           @RequestHeader(value = "X-Operator-Id", required = false) String operator) {
         try {
             requireWrite(key);
-            return ResponseEntity.ok(service.batchRotation(body, "edit-key-operator"));
+            return ResponseEntity.ok(service.batchRotation(body, resolveOperator(operator)));
         } catch (Exception ex) {
             return error(ex);
         }

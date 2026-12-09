@@ -112,10 +112,12 @@ public class WorkloadService {
 
         List<String> qualityNotes = response.getQualityNotes();
         if (!orgService.hasAnyAssignments(dept)) {
-            qualityNotes.add("该科室尚未配置医生历史归属，全部事件将计入未归属医疗组");
+            qualityNotes.add("该科室尚未配置医生历史归属，操作类事件将计入未归属医疗组");
         }
+        qualityNotes.add("P0-2：patient 仅有当前 bedDoctorId、无事件时责任医生历史，"
+                + "收治/转科/出院不伪造历史归属，全部计入未归属医疗组");
 
-        // ---- 患者事件：收治 / 转科 / 出院 ----
+        // ---- 患者事件：收治 / 转科 / 出院（无事件时医生 → 未归属）----
         Map<String, Integer> admitByGroup = new HashMap<>();
         Map<String, Integer> transferByGroup = new HashMap<>();
         Map<String, Integer> dischargeByGroup = new HashMap<>();
@@ -136,7 +138,7 @@ public class WorkloadService {
             dischargeByGroup.merge(g, 1, Integer::sum);
         }
         if (noDoctorEvents > 0) {
-            qualityNotes.add("有 " + noDoctorEvents + " 条患者事件缺少可匹配的历史责任医生归属，已计入未归属医疗组");
+            qualityNotes.add("有 " + noDoctorEvents + " 条患者事件缺少事件时责任医生，已计入未归属医疗组");
         }
 
         // ---- 操作与 CRRT ----
@@ -197,12 +199,20 @@ public class WorkloadService {
         return response;
     }
 
-    /** 患者事件：bedDoctorId + 事件时间 → 历史组；禁止用当前 medicalGroup */
+    /**
+     * 患者事件归属（P0-2）。
+     * 证据（docs/WORKLOAD_V2_FIELD_EVIDENCE.md）：patient.bedDoctorId 仅保存当前管床医生，
+     * 文档内无事件时责任医生历史；shiftRecord 为护理班次且 pid 非 hisPid；
+     * updateDataHistory 无字段级前后值。故收治/转科/出院一律不伪造历史医生，
+     * 计入未归属医疗组并由调用方写质量说明。
+     */
     private String resolvePatientGroup(Document doc, Date eventTime) {
-        String doctorId = doc.getString("bedDoctorId");
-        Map<String, String> resolved = orgService.resolveGroupAt(
-                doc.getString("deptCode"), doctorId, eventTime);
-        return resolved.getOrDefault("groupName", UNASSIGNED);
+        return UNASSIGNED;
+    }
+
+    /** 是否存在可验证的事件时责任医生（当前数据源恒为 false） */
+    static boolean hasEventTimeResponsibleDoctor() {
+        return false;
     }
 
     private List<Document> loadEventDocs(String dept, Date from, Date to, String mode, List<String> notes) {
@@ -401,8 +411,10 @@ public class WorkloadService {
                     .merge("crrtPatients", 1, Math::addExact);
         }
 
-        qualityNotes.add("四类操作=已执行医嘱次数；归属=orderTime+orderDoctorID 历史人员归属；"
-                + "CRRT=首次有效事件归属后按 hisPid 去重");
+        qualityNotes.add("四类操作=已执行医嘱次数；归属=orderTime+orderDoctorID（开立医生，非执行医生）"
+                + "历史人员归属；CRRT=首次有效事件归属后按 hisPid 去重");
+        qualityNotes.add("P0-3：VI_ICU_ZYYZ 无可靠执行医生字段，orderDoctorID 仅为开立医生，"
+                + "不能等同实际操作执行者");
         if (missingOrderDoctor > 0) {
             qualityNotes.add("有 " + missingOrderDoctor + " 条操作医嘱缺少 orderDoctorID，已计入未归属");
         }

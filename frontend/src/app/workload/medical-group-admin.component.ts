@@ -45,6 +45,14 @@ export class MedicalGroupAdminComponent implements OnChanges {
   previewData: Record<string, unknown> | null = null;
   previewOpen = false;
 
+  // 整组轮换（P1-2）
+  groupRotFrom = '';
+  groupRotReason = '';
+  groupRotFromCode = '';
+  groupRotToCode = '';
+  groupRotMembers: RotationRow[] = [];
+  groupRotLoading = false;
+
   // history
   hDoctorId = '';
   hGroupCode = '';
@@ -191,6 +199,69 @@ export class MedicalGroupAdminComponent implements OnChanges {
     });
   }
 
+  /** P1-2：按生效时间读取原组全部成员，生成可编辑名单 */
+  loadGroupRotationMembers(): void {
+    if (!this.deptCode || !this.groupRotFromCode || !this.groupRotFrom) {
+      this.show('请选择原医疗组与生效日', true);
+      return;
+    }
+    this.groupRotLoading = true;
+    this.api.listAssignments(this.deptCode).subscribe({
+      next: res => {
+        const ref = new Date(this.groupRotFrom + 'T00:00:00');
+        const members: RotationRow[] = [];
+        for (const a of res.assignments || []) {
+          if (a.groupCode !== this.groupRotFromCode) continue;
+          const from = a.effectiveFrom ? new Date(a.effectiveFrom) : null;
+          const to = a.effectiveTo ? new Date(a.effectiveTo) : null;
+          if (!from) continue;
+          if (from > ref) continue;
+          if (to && ref >= to) continue;
+          members.push({
+            doctorId: a.doctorId,
+            doctorName: a.doctorName,
+            fromGroupCode: a.groupCode,
+            toGroupCode: this.groupRotToCode || ''
+          });
+        }
+        this.groupRotMembers = members;
+        this.groupRotLoading = false;
+        if (!members.length) {
+          this.show('生效日原组无在册人员', true);
+        } else {
+          this.ok(`已加载 ${members.length} 名医生，可移除后预览`);
+        }
+      },
+      error: err => { this.groupRotLoading = false; this.err(err); }
+    });
+  }
+
+  removeGroupRotMember(i: number): void {
+    this.groupRotMembers.splice(i, 1);
+  }
+
+  useGroupRotationAsBatch(): void {
+    if (!this.groupRotToCode) {
+      this.show('请选择目标医疗组', true);
+      return;
+    }
+    if (!this.groupRotMembers.length) {
+      this.show('请先加载原组人员', true);
+      return;
+    }
+    this.rotFrom = this.groupRotFrom;
+    this.rotReason = this.groupRotReason || `整组轮换 ${this.groupRotFromCode}→${this.groupRotToCode}`;
+    this.rotRows = this.groupRotMembers
+      .filter(r => r.doctorId)
+      .map(r => ({
+        doctorId: r.doctorId,
+        doctorName: r.doctorName || '',
+        fromGroupCode: this.groupRotFromCode,
+        toGroupCode: this.groupRotToCode
+      }));
+    this.openPreview();
+  }
+
   loadHistory(): void {
     if (!this.deptCode) return;
     this.api.history(this.deptCode, {
@@ -207,6 +278,16 @@ export class MedicalGroupAdminComponent implements OnChanges {
   groupName(code: string): string {
     const g = this.groups.find(x => x.groupCode === code);
     return g?.currentName || code;
+  }
+
+  previewErrors(): string[] {
+    const e = this.previewData && this.previewData['errors'];
+    return Array.isArray(e) ? e as string[] : [];
+  }
+
+  previewConflicts(): string[] {
+    const c = this.previewData && this.previewData['conflicts'];
+    return Array.isArray(c) ? c as string[] : [];
   }
 
   private ok(msg: string): void { this.show(msg, false); }

@@ -29,6 +29,7 @@ public class MedicalGroupOrgService {
     public static final String COLL_ASSIGN = "medicalGroupAssignments";
     public static final String COLL_AUDIT = "medicalGroupAuditLogs";
     public static final String COLL_LOCK = "medicalGroupOpsLocks";
+    public static final String COLL_ROTATION_OPS = "medicalGroupRotationOps";
 
     public static final String UNGROUPED = "未分组";
     public static final String UNASSIGNED = "未归属医疗组";
@@ -365,7 +366,9 @@ public class MedicalGroupOrgService {
     }
 
     /**
-     * 批量整组轮换：全部成功或全部失败。
+     * 批量轮换：全部成功或全部失败。
+     * P0-1：新归属区间预检必须排除「将被本次轮换结束」的当前归属。
+     * P0-4：原子锁 + rotationOps 操作日志，支持失败恢复。
      * body: { deptCode, effectiveFrom, reason, rotations: [{doctorId, doctorName, fromGroupCode, toGroupCode}] }
      */
     public Map<String, Object> batchRotation(Map<String, Object> body, String operator) {
@@ -378,33 +381,68 @@ public class MedicalGroupOrgService {
             throw new IllegalArgumentException("rotations 不能为空");
         }
         List<Map<String, Object>> rotations = new ArrayList<>();
+        Set<String> seenDoctors = new HashSet<>();
         for (Object o : (List<?>) raw) {
             if (!(o instanceof Map)) throw new IllegalArgumentException("rotations 格式错误");
-            rotations.add((Map<String, Object>) o);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> r = (Map<String, Object>) o;
+            String doctorId = requireCode(str(r, "doctorId"));
+            if (!seenDoctors.add(deptCode + "|" + doctorId)) {
+                throw new IllegalArgumentException("同一批次存在重复医生：" + doctorId);
+            }
+            rotations.add(r);
         }
         if (rotations.size() > 200) throw new IllegalArgumentException("单次轮换最多 200 人");
 
-        lock(deptCode, operator);
-        List<Document> closed = new ArrayList<>();
-        List<Document> created = new ArrayList<>();
+        String operationId = "ROT-" + System.currentTimeMillis() + "-"
+                + Integer.toHexString(Thread.currentThread().hashCode());
+        acquireLock(deptCode, operationId, operator);
+        String opStatus = "pending";
+        List<Object> closedIds = new ArrayList<>();
+        List<Object> createdIds = new ArrayList<>();
         try {
-            // 1) 预校验
+            // 操作日志先落库（可恢复）
+            Document opLog = new Document("_id", operationId)
+                    .append("deptCode", deptCode)
+                    .append("effectiveFrom", effectiveFrom)
+                    .append("reason", reason)
+                    .append("status", "pending")
+                    .append("rotations", rotations.stream().map(r -> new Document()
+                            .append("doctorId", str(r, "doctorId"))
+                            .append("fromGroupCode", str(r, "fromGroupCode"))
+                            .append("toGroupCode", str(r, "toGroupCode"))
+                            .append("doctorName", str(r, "doctorName"))).collect(Collectors.toList()))
+                    .append("closedIds", new ArrayList<>())
+                    .append("createdIds", new ArrayList<>())
+                    .append("operator", operator)
+                    .append("createdAt", new Date())
+                    .append("updatedAt", new Date());
+            try {
+                mongo.insert(opLog, COLL_ROTATION_OPS);
+            } catch (Exception ex) {
+                throw new ConcurrentModificationException("轮换操作日志写入失败");
+            }
+
+            // 1) 预校验（P0-1：排除将结束的当前归属）
+            Map<String, Document> currentByDoctor = new LinkedHashMap<>();
             for (Map<String, Object> r : rotations) {
                 String doctorId = requireCode(str(r, "doctorId"));
                 String toGroup = requireCode(str(r, "toGroupCode"));
                 String fromGroup = str(r, "fromGroupCode");
                 assertDoctorExists(deptCode, doctorId, str(r, "doctorName"));
                 assertGroupExists(deptCode, toGroup);
-                if (fromGroup != null && !fromGroup.isBlank()) assertGroupExists(deptCode, fromGroup.trim());
+                if (fromGroup != null && !fromGroup.isBlank()) {
+                    assertGroupExists(deptCode, fromGroup.trim());
+                }
 
                 Document current = findActiveAssignment(deptCode, doctorId, effectiveFrom);
+                currentByDoctor.put(doctorId, current);
                 if (current != null) {
                     String curGroup = current.getString("groupCode");
                     if (fromGroup != null && !fromGroup.isBlank() && !fromGroup.trim().equals(curGroup)) {
                         throw new IllegalArgumentException("医生 " + doctorId + " 当前组为 " + curGroup
                                 + "，与预期原组 " + fromGroup + " 不符");
                     }
-                    // 检查 effectiveFrom 是否落在当前区间内（未来计划可提前结束）
                     Date curFrom = (Date) current.get("effectiveFrom");
                     Date curTo = (Date) current.get("effectiveTo");
                     if (curFrom != null && effectiveFrom.before(curFrom)) {
@@ -413,31 +451,37 @@ public class MedicalGroupOrgService {
                     if (curTo != null && !effectiveFrom.before(curTo)) {
                         throw new IllegalArgumentException("医生 " + doctorId + " 当前归属已结束，无法在该时间轮换");
                     }
+                    // 新区间 [effectiveFrom, null) 排除将被结束的当前记录，仍检查其它历史/未来区间
+                    assertNoOverlap(deptCode, doctorId, effectiveFrom, null,
+                            String.valueOf(current.get("_id")));
+                } else {
+                    assertNoOverlap(deptCode, doctorId, effectiveFrom, null, null);
                 }
-                // 新区间预检重叠（不含将被结束的当前记录）
-                assertNoOverlap(deptCode, doctorId, effectiveFrom, null, null);
             }
 
-            // 2) 结束旧归属 + 创建新归属
+            // 2) 结束旧归属 + 创建新归属，并写入 opLog
             long now = System.currentTimeMillis();
-            String auditId = "ROT-" + now;
             for (Map<String, Object> r : rotations) {
                 String doctorId = requireCode(str(r, "doctorId"));
                 String toGroup = requireCode(str(r, "toGroupCode"));
                 String doctorName = str(r, "doctorName");
-                Document current = findActiveAssignment(deptCode, doctorId, effectiveFrom);
+                Document current = currentByDoctor.get(doctorId);
                 if (current != null) {
                     Query q = Query.query(Criteria.where("_id").is(current.get("_id"))
                             .and("revision").is(((Number) current.get("revision")).longValue()));
                     Update u = new Update().set("effectiveTo", effectiveFrom)
                             .set("status", "ended")
+                            .set("prevEffectiveTo", current.get("effectiveTo"))
+                            .set("prevStatus", current.getString("status"))
                             .set("updatedAt", new Date(now))
                             .set("updatedBy", operator)
+                            .set("rotationId", operationId)
                             .inc("revision", 1);
                     if (mongo.updateFirst(q, u, COLL_ASSIGN).getMatchedCount() == 0) {
                         throw new ConcurrentModificationException("并发修改冲突，轮换已中止");
                     }
-                    closed.add(current);
+                    closedIds.add(current.get("_id"));
+                    appendOpLog(operationId, "closedIds", current.get("_id"));
                 }
                 Document createdDoc = new Document("deptCode", deptCode)
                         .append("doctorId", doctorId)
@@ -448,7 +492,7 @@ public class MedicalGroupOrgService {
                         .append("effectiveTo", null)
                         .append("status", "active")
                         .append("reason", reason)
-                        .append("rotationId", auditId)
+                        .append("rotationId", operationId)
                         .append("createdAt", new Date(now))
                         .append("updatedAt", new Date(now))
                         .append("createdBy", operator)
@@ -456,58 +500,114 @@ public class MedicalGroupOrgService {
                         .append("revision", 1L);
                 try {
                     mongo.insert(createdDoc, COLL_ASSIGN);
-                    created.add(createdDoc);
                 } catch (Exception ex) {
                     throw new IllegalStateException("写入新归属失败：" + ex.getMessage(), ex);
                 }
+                createdIds.add(createdDoc.get("_id"));
+                appendOpLog(operationId, "createdIds", createdDoc.get("_id"));
             }
+
+            markOpLog(operationId, "applied", null);
+            opStatus = "applied";
             assignCache.remove(deptCode);
-            audit(deptCode, "BATCH_ROTATION", auditId, operator,
+            audit(deptCode, "BATCH_ROTATION", operationId, operator,
                     reason + " | " + rotations.size() + " doctors @ " + fmt(effectiveFrom));
             return Map.of(
                     "success", true,
-                    "rotationId", auditId,
-                    "closedCount", closed.size(),
-                    "createdCount", created.size(),
+                    "operationId", operationId,
+                    "rotationId", operationId,
+                    "closedCount", closedIds.size(),
+                    "createdCount", createdIds.size(),
                     "preview", previewFromBody(body)
             );
         } catch (RuntimeException ex) {
-            // 回滚
-            for (Document c : closed) {
-                try {
-                    mongo.updateFirst(
-                            Query.query(Criteria.where("_id").is(c.get("_id")).and("revision")
-                                    .is(((Number) c.get("revision")).longValue() + 1)),
-                            new Update().unset("effectiveTo").set("status", "active")
-                                    .set("effectiveTo", c.get("effectiveTo"))
-                                    .inc("revision", -1),
-                            COLL_ASSIGN);
-                    // 更稳妥：恢复原值
-                    mongo.updateFirst(
-                            Query.query(Criteria.where("_id").is(c.get("_id"))),
-                            new Update().set("effectiveTo", c.get("effectiveTo"))
-                                    .set("status", c.getString("status"))
-                                    .set("revision", ((Number) c.get("revision")).longValue() + 1),
-                            COLL_ASSIGN);
-                } catch (Exception ignore) {
-                    log.error("轮换回滚关闭区间失败 id={}", c.get("_id"), ignore);
-                }
-            }
-            for (Document c : created) {
-                try {
-                    mongo.remove(Query.query(Criteria.where("_id").is(c.get("_id"))), COLL_ASSIGN);
-                } catch (Exception ignore) {
-                    log.error("轮换回滚删除新纪录失败 id={}", c.get("_id"), ignore);
-                }
-            }
-            assignCache.remove(deptCode);
-            audit(deptCode, "BATCH_ROTATION_FAIL", "", operator, ex.getMessage());
+            boolean recovered = rollbackRotation(operationId, closedIds, createdIds, deptCode, operator, ex);
+            opStatus = recovered ? "rolled_back" : "failed";
             if (ex instanceof ConcurrentModificationException || ex instanceof IllegalArgumentException) {
                 throw ex;
             }
-            throw new IllegalStateException("批量轮换失败并已尝试回滚：" + ex.getMessage(), ex);
+            throw new IllegalStateException("批量轮换失败" + (recovered ? "并已回滚" : "且回滚不完整，请按 rotationOps 恢复")
+                    + "：" + ex.getMessage(), ex);
         } finally {
-            unlock(deptCode);
+            releaseLock(deptCode, operationId);
+        }
+    }
+
+    private boolean rollbackRotation(String operationId, List<Object> closedIds, List<Object> createdIds,
+                                     String deptCode, String operator, RuntimeException cause) {
+        boolean ok = true;
+        // 优先按 opLog 恢复（防部分写入后进程崩溃后手工恢复）
+        Document logDoc = mongo.findOne(Query.query(Criteria.where("_id").is(operationId)),
+                Document.class, COLL_ROTATION_OPS);
+        List<Object> closed = closedIds;
+        List<Object> created = createdIds;
+        if (logDoc != null) {
+            Object closedRaw = logDoc.get("closedIds");
+            if (closedRaw instanceof List && !((List<?>) closedRaw).isEmpty()) {
+                closed = new ArrayList<>((List<?>) closedRaw);
+            }
+            Object createdRaw = logDoc.get("createdIds");
+            if (createdRaw instanceof List && !((List<?>) createdRaw).isEmpty()) {
+                created = new ArrayList<>((List<?>) createdRaw);
+            }
+        }
+        for (Object id : closed) {
+            try {
+                Document cur = mongo.findOne(Query.query(Criteria.where("_id").is(id)), Document.class, COLL_ASSIGN);
+                if (cur == null) continue;
+                // 仅回滚本次 rotationId 关闭的记录
+                if (operationId.equals(cur.getString("rotationId"))) {
+                    Object prevTo = cur.get("prevEffectiveTo");
+                    String prevStatus = cur.getString("prevStatus");
+                    Update ru = new Update()
+                            .set("effectiveTo", prevTo)
+                            .set("status", prevStatus == null ? "active" : prevStatus)
+                            .unset("rotationId")
+                            .unset("prevEffectiveTo")
+                            .unset("prevStatus")
+                            .set("updatedBy", operator)
+                            .set("updatedAt", new Date());
+                    mongo.updateFirst(Query.query(Criteria.where("_id").is(id)), ru, COLL_ASSIGN);
+                }
+            } catch (Exception e) {
+                ok = false;
+                log.error("回滚关闭区间失败 op={} id={}", operationId, id, e);
+            }
+        }
+        for (Object id : created) {
+            try {
+                mongo.remove(Query.query(Criteria.where("_id").is(id)
+                        .and("rotationId").is(operationId)), COLL_ASSIGN);
+            } catch (Exception e) {
+                ok = false;
+                log.error("回滚删除新纪录失败 op={} id={}", operationId, id, e);
+            }
+        }
+        assignCache.remove(deptCode);
+        markOpLog(operationId, ok ? "rolled_back" : "failed",
+                cause == null ? null : cause.getMessage());
+        audit(deptCode, "BATCH_ROTATION_FAIL", operationId, operator,
+                (ok ? "rolled_back: " : "failed: ") + (cause == null ? "" : cause.getMessage()));
+        return ok;
+    }
+
+    private void appendOpLog(String operationId, String arrayField, Object value) {
+        try {
+            mongo.updateFirst(Query.query(Criteria.where("_id").is(operationId)),
+                    new Update().push(arrayField, value).set("updatedAt", new Date()),
+                    COLL_ROTATION_OPS);
+        } catch (Exception ex) {
+            log.warn("rotationOps push {} 失败: {}", arrayField, ex.getMessage());
+        }
+    }
+
+    private void markOpLog(String operationId, String status, String error) {
+        try {
+            Update u = new Update().set("status", status).set("updatedAt", new Date());
+            if (error != null) u.set("error", error);
+            mongo.updateFirst(Query.query(Criteria.where("_id").is(operationId)), u, COLL_ROTATION_OPS);
+        } catch (Exception ex) {
+            log.warn("rotationOps mark {} 失败: {}", status, ex.getMessage());
         }
     }
 
@@ -515,57 +615,189 @@ public class MedicalGroupOrgService {
         return previewFromBody(body);
     }
 
+    /**
+     * P1-1：完整 before/after 人员分布（生效时间点），
+     * 并校验重复医生、未知医生、无效组、区间冲突、原组不一致。
+     */
     private Map<String, Object> previewFromBody(Map<String, Object> body) {
         String deptCode = str(body, "deptCode");
         Date effectiveFrom = parseShanghai(str(body, "effectiveFrom"));
+        Date ref = effectiveFrom != null ? effectiveFrom : new Date();
         Object raw = body.get("rotations");
         List<Map<String, Object>> rotations = new ArrayList<>();
+        Set<String> batchDoctors = new HashSet<>();
         if (raw instanceof List<?>) {
-            for (Object o : (List<?>) raw) if (o instanceof Map) rotations.add((Map<String, Object>) o);
+            for (Object o : (List<?>) raw) {
+                if (o instanceof Map) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> r = (Map<String, Object>) o;
+                    rotations.add(r);
+                }
+            }
         }
+
         Map<String, List<String>> before = new TreeMap<>();
         Map<String, List<String>> after = new TreeMap<>();
         List<String> conflicts = new ArrayList<>();
-        if (deptCode != null) {
+        List<String> errors = new ArrayList<>();
+
+        // 生效点完整人员分布（来自归属库）
+        Map<String, String> doctorCurrentGroup = new HashMap<>(); // doctorId -> groupCode
+        Map<String, String> doctorCurrentName = new HashMap<>();
+        if (deptCode != null && !deptCode.isBlank()) {
             try {
-                Map<String, Object> list = listAssignments(deptCode);
-                @SuppressWarnings("unchecked")
-                List<Map<String, Object>> all = (List<Map<String, Object>>) list.get("assignments");
-                for (Map<String, Object> a : all) {
-                    Date from = parseShanghai((String) a.get("effectiveFrom"));
-                    Date to = parseShanghai((String) a.get("effectiveTo"));
-                    boolean active = from != null && inRange(effectiveFrom == null ? new Date() : effectiveFrom, from, to)
-                            && !"ended".equals(a.get("status"));
-                    // 当前有效（以 now 或计划日）
-                    Date ref = effectiveFrom != null ? effectiveFrom : new Date();
-                    if (from != null && inRange(ref, from, to)) {
-                        before.computeIfAbsent(String.valueOf(a.get("groupCode")), k -> new ArrayList<>())
-                                .add(String.valueOf(a.get("doctorName")));
+                List<Document> all = mongo.find(
+                        Query.query(Criteria.where("deptCode").is(deptCode.trim())),
+                        Document.class, COLL_ASSIGN);
+                Map<String, Document> groupDocs = new HashMap<>();
+                for (Document g : mongo.find(Query.query(Criteria.where("deptCode").is(deptCode.trim())),
+                        Document.class, COLL_GROUPS)) {
+                    groupDocs.put(g.getString("groupCode"), g);
+                }
+                for (Document a : all) {
+                    Date from = (Date) a.get("effectiveFrom");
+                    Date to = (Date) a.get("effectiveTo");
+                    if (!inRange(ref, from, to)) continue;
+                    String gc = a.getString("groupCode");
+                    String did = a.getString("doctorId");
+                    String dname = a.getString("doctorName");
+                    if (doctorCurrentGroup.containsKey(did)) {
+                        conflicts.add("医生 " + did + " 在生效点存在重叠归属记录");
+                    }
+                    doctorCurrentGroup.put(did, gc);
+                    doctorCurrentName.put(did, dname == null ? did : dname);
+                    String gname = groupDocs.containsKey(gc)
+                            ? nameAt(groupDocs.get(gc), ref) : gc;
+                    if (gname == null || gname.isBlank()) gname = gc;
+                    before.computeIfAbsent(gname, k -> new ArrayList<>())
+                            .add(dname == null ? did : dname);
+                }
+            } catch (Exception ex) {
+                errors.add("读取当前归属失败：" + ex.getMessage());
+            }
+        }
+
+        // after：在完整 before 基础上应用本次轮换
+        // 先按 groupCode 建映射，便于移动
+        Map<String, List<String>> beforeByCode = new TreeMap<>();
+        Map<String, String> codeToName = new HashMap<>();
+        for (Map.Entry<String, List<String>> e : before.entrySet()) {
+            // reverse name -> code via doctorCurrentGroup is messy; rebuild from code
+        }
+        // rebuild before by groupCode
+        beforeByCode.clear();
+        for (Map.Entry<String, String> e : doctorCurrentGroup.entrySet()) {
+            String did = e.getKey();
+            String gc = e.getValue();
+            String dname = doctorCurrentName.getOrDefault(did, did);
+            beforeByCode.computeIfAbsent(gc, k -> new ArrayList<>()).add(dname);
+        }
+
+        Map<String, List<String>> afterByCode = new TreeMap<>();
+        for (Map.Entry<String, List<String>> e : beforeByCode.entrySet()) {
+            afterByCode.put(e.getKey(), new ArrayList<>(e.getValue()));
+        }
+
+        Set<String> movedDoctors = new HashSet<>();
+        for (Map<String, Object> r : rotations) {
+            String doctorId = str(r, "doctorId");
+            if (doctorId == null || doctorId.isBlank()) {
+                errors.add("存在空 doctorId");
+                continue;
+            }
+            doctorId = doctorId.trim();
+            if (!batchDoctors.add(doctorId)) {
+                errors.add("同一批次重复医生：" + doctorId);
+            }
+            String toGroup = str(r, "toGroupCode");
+            String fromGroup = str(r, "fromGroupCode");
+            if (toGroup == null || toGroup.isBlank()) {
+                errors.add("医生 " + doctorId + " 未选择目标医疗组");
+                continue;
+            }
+            toGroup = toGroup.trim();
+            if (deptCode != null && !deptCode.isBlank()) {
+                long gc = mongo.count(Query.query(Criteria.where("deptCode").is(deptCode.trim())
+                        .and("groupCode").is(toGroup)), COLL_GROUPS);
+                if (gc == 0) errors.add("目标医疗组不存在：" + toGroup);
+                if (fromGroup != null && !fromGroup.isBlank()) {
+                    long fc = mongo.count(Query.query(Criteria.where("deptCode").is(deptCode.trim())
+                            .and("groupCode").is(fromGroup.trim())), COLL_GROUPS);
+                    if (fc == 0) errors.add("原医疗组不存在：" + fromGroup);
+                }
+            }
+
+            String currentGc = doctorCurrentGroup.get(doctorId);
+            boolean known = currentGc != null;
+            if (!known) {
+                // 允许无当前归属的医生（新建），但标记
+                errors.add("医生 " + doctorId + " 在生效点无当前归属记录");
+            } else {
+                if (fromGroup != null && !fromGroup.isBlank() && !fromGroup.trim().equals(currentGc)) {
+                    conflicts.add("医生 " + doctorId + " 当前组为 " + currentGc
+                            + "，与填写原组 " + fromGroup.trim() + " 不一致");
+                }
+                // 区间冲突：新 [ref, null) 与其它历史（排除当前）——由 batchRotation 再验
+                try {
+                    String excludeId = null;
+                    Document cur = findActiveAssignment(deptCode == null ? "" : deptCode.trim(),
+                            doctorId, ref);
+                    if (cur != null) excludeId = String.valueOf(cur.get("_id"));
+                    assertNoOverlap(deptCode == null ? "" : deptCode.trim(),
+                            doctorId, ref, null, excludeId);
+                } catch (IllegalArgumentException ex) {
+                    conflicts.add(ex.getMessage());
+                }
+            }
+
+            if (movedDoctors.add(doctorId)) {
+                final String fid = doctorId;
+                String fromGc = known ? currentGc
+                        : ((fromGroup != null && !fromGroup.isBlank()) ? fromGroup.trim() : null);
+                if (fromGc != null) {
+                    List<String> list = afterByCode.get(fromGc);
+                    if (list != null) {
+                        final String dname = doctorCurrentName.getOrDefault(fid, fid);
+                        list.removeIf(x -> x.equals(dname) || x.equals(fid));
                     }
                 }
-            } catch (Exception ignore) {
-                // preview best-effort
+                afterByCode.computeIfAbsent(toGroup, k -> new ArrayList<>())
+                        .add(doctorCurrentName.getOrDefault(fid, fid));
             }
         }
-        for (Map<String, Object> r : rotations) {
-            String doctor = str(r, "doctorName");
-            if (doctor == null || doctor.isBlank()) doctor = str(r, "doctorId");
-            String fromG = str(r, "fromGroupCode");
-            String toG = str(r, "toGroupCode");
-            if (fromG != null && !fromG.isBlank()) {
-                before.computeIfAbsent(fromG.trim(), k -> new ArrayList<>()).add(doctor);
-            }
-            if (toG != null && !toG.isBlank()) {
-                after.computeIfAbsent(toG.trim(), k -> new ArrayList<>()).add(doctor);
+
+        // 转换 code → name 输出
+        Map<String, Document> groupDocs = new HashMap<>();
+        if (deptCode != null && !deptCode.isBlank()) {
+            for (Document g : mongo.find(Query.query(Criteria.where("deptCode").is(deptCode.trim())),
+                    Document.class, COLL_GROUPS)) {
+                groupDocs.put(g.getString("groupCode"), g);
             }
         }
-        // after 仅展示轮换涉及；完整 after 可再算
+        for (Map.Entry<String, List<String>> e : beforeByCode.entrySet()) {
+            Document g = groupDocs.get(e.getKey());
+            String name = g != null ? nameAt(g, ref) : e.getKey();
+            if (name == null || name.isBlank()) name = e.getKey();
+            before.put(name, e.getValue());
+        }
+        for (Map.Entry<String, List<String>> e : afterByCode.entrySet()) {
+            Document g = groupDocs.get(e.getKey());
+            String name = g != null ? nameAt(g, ref) : e.getKey();
+            if (name == null || name.isBlank()) name = e.getKey();
+            after.put(name, e.getValue());
+        }
+
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("effectiveFrom", fmt(effectiveFrom));
         result.put("before", before);
         result.put("after", after);
+        result.put("beforeByGroupCode", beforeByCode);
+        result.put("afterByGroupCode", afterByCode);
         result.put("conflicts", conflicts);
+        result.put("errors", errors);
+        result.put("valid", errors.isEmpty() && conflicts.isEmpty());
         result.put("doctorCount", rotations.size());
+        result.put("duplicateDoctors", batchDoctors.size() != rotations.size());
         return result;
     }
 
@@ -628,31 +860,73 @@ public class MedicalGroupOrgService {
 
     // ================= 锁 / 审计 =================
 
-    private void lock(String deptCode, String operator) {
+    /**
+     * P0-4：原子获取锁——insert 竞争唯一 _id；过期锁用条件 update 抢占。
+     * 每次使用唯一 operationId；unlock 仅释放本 operationId。
+     */
+    private void acquireLock(String deptCode, String operationId, String operator) {
         long now = System.currentTimeMillis();
-        Document existing = mongo.findOne(Query.query(Criteria.where("_id").is(deptCode)),
-                Document.class, COLL_LOCK);
-        if (existing != null) {
-            Date lockedAt = (Date) existing.get("lockedAt");
-            if (lockedAt != null && now - lockedAt.getTime() < LOCK_TTL_MS) {
-                throw new ConcurrentModificationException("该科室医疗组操作正在进行中，请稍后重试");
+        Date lockedUntil = new Date(now + LOCK_TTL_MS);
+        Document lockDoc = new Document("_id", deptCode)
+                .append("operationId", operationId)
+                .append("lockedBy", operator)
+                .append("lockedAt", new Date(now))
+                .append("lockedUntil", lockedUntil)
+                .append("ttlMs", LOCK_TTL_MS);
+        try {
+            mongo.insert(lockDoc, COLL_LOCK);
+            return;
+        } catch (Exception insertEx) {
+            // 已存在锁：仅当过期时条件抢占
+            Date cutoff = new Date(now);
+            boolean stolen = mongo.updateFirst(
+                    Query.query(Criteria.where("_id").is(deptCode)
+                            .orOperator(
+                                    Criteria.where("lockedUntil").lt(cutoff),
+                                    Criteria.where("lockedUntil").is(null)
+                            )),
+                    new Update().set("operationId", operationId)
+                            .set("lockedBy", operator)
+                            .set("lockedAt", new Date(now))
+                            .set("lockedUntil", lockedUntil)
+                            .set("ttlMs", LOCK_TTL_MS),
+                    COLL_LOCK
+            ).getMatchedCount() > 0;
+            if (!stolen) {
+                Document existing = mongo.findOne(
+                        Query.query(Criteria.where("_id").is(deptCode)), Document.class, COLL_LOCK);
+                String holder = existing == null ? null : existing.getString("operationId");
+                if (operationId.equals(holder)) {
+                    return;
+                }
+                throw new ConcurrentModificationException(
+                        "该科室医疗组操作正在进行中（op=" + holder + "），请稍后重试");
             }
         }
-        mongo.upsert(Query.query(Criteria.where("_id").is(deptCode)),
-                new Update().set("lockedAt", new Date(now)).set("lockedBy", operator)
-                        .set("ttlMs", LOCK_TTL_MS),
-                COLL_LOCK);
-        // 二次确认
-        Document confirm = mongo.findOne(Query.query(Criteria.where("_id").is(deptCode)
-                .and("lockedBy").is(operator)), Document.class, COLL_LOCK);
-        if (confirm == null) throw new ConcurrentModificationException("获取操作锁失败");
+    }
+
+    private void releaseLock(String deptCode, String operationId) {
+        try {
+            // 只释放自己的锁
+            mongo.remove(Query.query(Criteria.where("_id").is(deptCode)
+                    .and("operationId").is(operationId)), COLL_LOCK);
+        } catch (Exception ignore) {
+            // TTL 过期兜底
+        }
+    }
+
+    /** 兼容旧调用名（测试/内部） */
+    private void lock(String deptCode, String operator) {
+        acquireLock(deptCode, "LEGACY-" + System.currentTimeMillis(), operator);
     }
 
     private void unlock(String deptCode) {
+        // 旧接口：按 TTL 清理无主锁不安全，仅移除无 operationId 的锁
         try {
-            mongo.remove(Query.query(Criteria.where("_id").is(deptCode)), COLL_LOCK);
+            mongo.remove(Query.query(Criteria.where("_id").is(deptCode)
+                    .and("operationId").exists(false)), COLL_LOCK);
         } catch (Exception ignore) {
-            // lock TTL 会过期
+            // noop
         }
     }
 

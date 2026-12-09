@@ -212,6 +212,12 @@
   font-size: 12px;
 }
 
+.mg-err {
+  color: #b91c1c;
+  font-size: 12px;
+  margin: 4px 0;
+}
+
 @media (max-width: 720px) {
   .mg-preview-grid { grid-template-columns: 1fr; }
 }
