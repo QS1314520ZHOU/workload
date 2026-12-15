@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>组别管理 - 医疗组工作量</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="group-settings.css?v=2">
+  <style>
+    :root { --blue: #5392FF; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif; background: #f4f6f9; color: #0f172a; }
+    header { background: var(--blue); color: #fff; padding: 12px 20px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    header h1 { margin: 0; font-size: 18px; font-weight: 700; }
+    header a { color: #fff; opacity: .9; text-decoration: none; font-size: 14px; }
+    header a:hover { text-decoration: underline; }
+    main { max-width: 1100px; margin: 16px auto; padding: 0 16px 40px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+    .tabs button { height: 34px; padding: 0 14px; border: 1px solid #e2e8f0; border-radius: 6px; background: #fff; cursor: pointer; font-size: 14px; }
+    .tabs button.active { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+    .card h3 { margin: 0 0 10px; font-size: 15px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+    .row label { font-size: 13px; color: #475569; display: flex; align-items: center; gap: 6px; }
+    .row input, .row select { height: 34px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 8px; font-size: 14px; }
+    .btn { height: 34px; padding: 0 14px; border: 0; border-radius: 6px; background: var(--blue); color: #fff; font-weight: 600; cursor: pointer; font-size: 14px; }
+    .btn.sec { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid #eef2f7; text-align: left; }
+    th { background: #f8fafc; color: #475569; font-weight: 600; }
+    .msg { font-size: 13px; min-height: 20px; margin: 6px 0; }
+    .msg.err { color: #b91c1c; }
+    .msg.ok { color: #15803d; }
+    .map-row { display: grid; grid-template-columns: 1fr 1fr 60px; gap: 8px; margin-bottom: 6px; }
+    .map-row input { height: 34px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 8px; width: 100%; }
+    .muted { color: #94a3b8; font-size: 12px; }
+    .chip { display: inline-block; background: #eef4ff; color: #1d4ed8; border-radius: 999px; padding: 3px 10px; margin: 0 6px 6px 0; font-size: 12px; }
+    .panel { display: none; }
+    .panel.show { display: block; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>组别管理</h1>
+  <a href="./">← 返回工作量统计</a>
+</header>
+<main>
+  <div class="row">
+    <label>科室
+      <select id="dept"><option value="">加载中…</option></select>
+    </label>
+    <label>管理口令
+      <input type="password" id="editKey" placeholder="overview.group-mapping.edit-key" style="width:200px" />
+    </label>
+    <span class="muted">保存时校验；口令在服务端配置中设置</span>
+  </div>
+
+  <div class="tabs">
+    <button type="button" class="active" data-tab="map">显示名称</button>
+    <button type="button" data-tab="archive">医疗组档案</button>
+    <button type="button" data-tab="people">人员归属</button>
+    <button type="button" data-tab="rotate">整组轮换</button>
+  </div>
+
+  <div id="msg" class="msg"></div>
+
+  <!-- 显示名称映射 -->
+  <section id="tab-map" class="panel show">
+    <div class="card">
+      <h3>原组别 → 显示名称</h3>
+      <p class="muted">用于工作量表格展示；相同显示名会合并。留空显示原名。</p>
+      <div id="mapRows"></div>
+      <div class="row">
+        <button type="button" class="btn sec" id="mapAdd">＋ 添加</button>
+        <button type="button" class="btn" id="mapSave">保存映射</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 医疗组档案 -->
+  <section id="tab-archive" class="panel">
+    <div class="card">
+      <h3>新增医疗组</h3>
+      <div class="row">
+        <input id="gCode" placeholder="编码 G01" style="width:100px" />
+        <input id="gName" placeholder="名称 一组" style="width:120px" />
+        <input type="date" id="gFrom" />
+        <button type="button" class="btn" id="gCreate">创建</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>医疗组列表</h3>
+      <div id="groupList" class="muted">选择科室后加载</div>
+    </div>
+    <div class="card">
+      <h3>当前在组人员</h3>
+      <div id="memberList" class="muted">—</div>
+    </div>
+  </section>
+
+  <!-- 人员归属 -->
+  <section id="tab-people" class="panel">
+    <div class="card">
+      <h3>新增归属</h3>
+      <div class="row">
+        <input id="aDoctor" placeholder="医生ID bedDoctorId" style="width:120px" />
+        <input id="aName" placeholder="姓名" style="width:100px" />
+        <select id="aGroup"><option value="">选择医疗组</option></select>
+        <input type="date" id="aFrom" />
+        <button type="button" class="btn" id="aCreate">保存</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>全部归属</h3>
+      <div style="overflow:auto">
+        <table>
+          <thead><tr><th>医生</th><th>ID</th><th>医疗组</th><th>生效</th><th>状态</th></tr></thead>
+          <tbody id="assignBody"><tr><td colspan="5" class="muted">—</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 整组轮换 -->
+  <section id="tab-rotate" class="panel">
+    <div class="card">
+      <h3>批量轮换（先预览再提交）</h3>
+      <div class="row">
+        <label>生效日 <input type="date" id="rFrom" /></label>
+        <label>原组
+          <select id="rFromG"><option value="">选择</option></select>
+        </label>
+        <label>新组
+          <select id="rToG"><option value="">选择</option></select>
+        </label>
+        <input id="rReason" placeholder="变更原因" style="width:160px" />
+        <button type="button" class="btn sec" id="rLoad">加载原组人员</button>
+        <button type="button" class="btn" id="rPreview">预览</button>
+      </div>
+      <div id="rMembers" class="muted">先加载人员，可勾选排除</div>
+      <div id="rPreviewBox" hidden>
+        <h3 style="margin-top:14px">调整前 / 调整后</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+          <pre id="rBefore" style="background:#f8fafc;padding:10px;border-radius:8px;font-size:12px;overflow:auto"></pre>
+          <pre id="rAfter" style="background:#f8fafc;padding:10px;border-radius:8px;font-size:12px;overflow:auto"></pre>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <button type="button" class="btn" id="rSave">确认保存轮换</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+(function () {
+  var dept = '';
+  var mapRevision = 0;
+  var previewSnapshots = null;
+  var rRows = [];
+
+  function msg(text, isErr) {
+    var el = document.getElementById('msg');
+    el.textContent = text || '';
+    el.className = 'msg' + (isErr ? ' err' : (text ? ' ok' : ''));
+  }
+  function key() { return (document.getElementById('editKey').value || '').trim(); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function loadDepts() {
+    fetch('/api/workload/departments').then(function (r) { return r.json(); }).then(function (j) {
+      var sel = document.getElementById('dept');
+      var items = j.items || [];
+      sel.innerHTML = items.map(function (d) {
+        return '<option value="' + esc(d.code) + '">' + esc(d.name) + '</option>';
+      }).join('') || '<option value="">暂无科室</option>';
+      if (sel.value) onDeptChange();
+    }).catch(function () { msg('科室列表加载失败', true); });
+  }
+
+  function onDeptChange() {
+    dept = document.getElementById('dept').value;
+    previewSnapshots = null;
+    rRows = [];
+    if (!dept) return;
+    loadMap();
+    loadArchive();
+    loadPeople();
+  }
+
+  // ---- 显示名映射 ----
+  function loadMap() {
+    fetch('/api/group-mappings/' + encodeURIComponent(dept)).then(function (r) { return r.json(); }).then(function (j) {
+      mapRevision = j.revision || 0;
+      var mapped = {};
+      (j.mappings || []).forEach(function (m) { mapped[m.source] = m.display; });
+      var names = {};
+      (j.availableGroups || []).forEach(function (g) { names[g] = 1; });
+      Object.keys(mapped).forEach(function (g) { names[g] = 1; });
+      var box = document.getElementById('mapRows');
+      box.innerHTML = '';
+      Object.keys(names).sort().forEach(function (n) { addMapRow(n, mapped[n] || ''); });
+      if (!Object.keys(names).length) addMapRow('', '');
+      msg(j.editingEnabled ? '' : '未配置管理口令，无法保存（服务端 overview.group-mapping.edit-key）', !j.editingEnabled);
+    }).catch(function () { msg('读取映射失败', true); });
+  }
+  function addMapRow(source, display) {
+    var div = document.createElement('div');
+    div.className = 'map-row';
+    div.innerHTML = '<input placeholder="原组别" value="' + esc(source) + '" />' +
+      '<input placeholder="显示名称" value="' + esc(display) + '" />' +
+      '<button type="button" class="btn sec">删</button>';
+    div.querySelector('button').onclick = function () { div.remove(); };
+    document.getElementById('mapRows').appendChild(div);
+  }
+  document.getElementById('mapAdd').onclick = function () { addMapRow('', ''); };
+  document.getElementById('mapSave').onclick = function () {
+    if (!dept) { msg('请选择科室', true); return; }
+    if (!key()) { msg('请输入管理口令', true); return; }
+    var mappings = [];
+    var seen = {};
+    var rows = document.querySelectorAll('#mapRows .map-row');
+    for (var i = 0; i < rows.length; i++) {
+      var inputs = rows[i].querySelectorAll('input');
+      var s = inputs[0].value.trim();
+      var d = inputs[1].value.trim();
+      if (!s && !d) continue;
+      if (!s) { msg('请填写原组别', true); return; }
+      if (!d) continue;
+      if (s === '未分组' || d === '未分组') { msg('未分组为保留名', true); return; }
+      if (seen[s]) { msg('原组别重复：' + s, true); return; }
+      seen[s] = 1;
+      mappings.push({ source: s, display: d });
+    }
+    fetch('/api/group-mappings/' + encodeURIComponent(dept), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Group-Edit-Key': key() },
+      body: JSON.stringify({ revision: mapRevision, mappings: mappings })
+    }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (x) {
+        if (!x.ok) { msg(x.j.error || '保存失败', true); return; }
+        msg('映射已保存');
+        loadMap();
+      }).catch(function () { msg('保存失败', true); });
+  };
+
+  // ---- 档案 ----
+  function loadArchive() {
+    fetch('/api/medical-groups/' + encodeURIComponent(dept)).then(function (r) { return r.json(); }).then(function (j) {
+      var groups = j.groups || [];
+      var html = '<table><thead><tr><th>编码</th><th>名称</th><th>状态</th><th>操作</th></tr></thead><tbody>';
+      groups.forEach(function (g) {
+        html += '<tr><td>' + esc(g.groupCode) + '</td><td>' + esc(g.currentName || '') + '</td>' +
+          '<td>' + esc(g.status) + '</td>' +
+          '<td><button type="button" class="btn sec" data-toggle="' + esc(g.id) + '" data-status="' + esc(g.status) + '" data-rev="' + g.revision + '">' +
+          (g.status === 'disabled' ? '启用' : '停用') + '</button></td></tr>';
+      });
+      html += '</tbody></table>';
+      document.getElementById('groupList').innerHTML = html || '<span class="muted">暂无医疗组，请先创建</span>';
+      document.getElementById('memberList').innerHTML = renderMembers(j.currentMembers, groups);
+      fillGroupSelects(groups);
+      document.querySelectorAll('[data-toggle]').forEach(function (btn) {
+        btn.onclick = function () {
+          if (!key()) { msg('请输入管理口令', true); return; }
+          var next = btn.getAttribute('data-status') === 'disabled' ? 'active' : 'disabled';
+          fetch('/api/medical-groups/' + btn.getAttribute('data-toggle'), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', 'X-Group-Edit-Key': key() },
+            body: JSON.stringify({ revision: Number(btn.getAttribute('data-rev')), status: next })
+          }).then(function (r) { return r.json().then(function (j2) { return { ok: r.ok, j: j2 }; }); })
+            .then(function (x) {
+              if (!x.ok) { msg(x.j.error || '操作失败', true); return; }
+              msg(next === 'disabled' ? '已停用' : '已启用');
+              loadArchive();
+            }).catch(function () { msg('操作失败', true); });
+        };
+      });
+    }).catch(function () { msg('加载医疗组失败', true); });
+  }
+  function renderMembers(members, groups) {
+    if (!members) return '<span class="muted">—</span>';
+    var out = '';
+    groups.forEach(function (g) {
+      var list = members[g.groupCode] || [];
+      out += '<div style="margin-bottom:8px"><strong>' + esc(g.currentName || g.groupCode) + '</strong><br/>' +
+        (list.length ? list.map(function (m) {
+          return '<span class="chip">' + esc(m.doctorName || m.doctorId) + '</span>';
+        }).join('') : '<span class="muted">无</span>') + '</div>';
+    });
+    return out || '<span class="muted">—</span>';
+  }
+  function fillGroupSelects(groups) {
+    ['aGroup', 'rFromG', 'rToG'].forEach(function (id) {
+      var sel = document.getElementById(id);
+      var cur = sel.value;
+      sel.innerHTML = '<option value="">选择</option>' + groups.map(function (g) {
+        return '<option value="' + esc(g.groupCode) + '">' + esc(g.currentName || g.groupCode) + '</option>';
+      }).join('');
+      sel.value = cur;
+    });
+  }
+  document.getElementById('gCreate').onclick = function () {
+    if (!dept || !key()) { msg('请选择科室并输入口令', true); return; }
+    fetch('/api/medical-groups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Group-Edit-Key': key() },
+      body: JSON.stringify({
+        deptCode: dept,
+        groupCode: document.getElementById('gCode').value.trim(),
+        groupName: document.getElementById('gName').value.trim(),
+        effectiveFrom: document.getElementById('gFrom').value || undefined
+      })
+    }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (x) {
+        if (!x.ok) { msg(x.j.error || '创建失败', true); return; }
+        msg('医疗组已创建');
+        document.getElementById('gCode').value = '';
+        document.getElementById('gName').value = '';
+        loadArchive();
+      }).catch(function () { msg('创建失败', true); });
+  };
+
+  // ---- 人员 ----
+  function loadPeople() {
+    fetch('/api/medical-group-assignments/' + encodeURIComponent(dept))
+      .then(function (r) { return r.json(); }).then(function (j) {
+        var rows = j.assignments || [];
+        var html = rows.map(function (a) {
+          return '<tr><td>' + esc(a.doctorName) + '</td><td>' + esc(a.doctorId) + '</td>' +
+            '<td>' + esc(a.groupName || a.groupCode) + '</td>' +
+            '<td>' + esc(a.effectiveFrom || '') + ' ~ ' + esc(a.effectiveTo || '至今') + '</td>' +
+            '<td>' + esc(a.status) + '</td></tr>';
+        }).join('');
+        document.getElementById('assignBody').innerHTML =
+          html || '<tr><td colspan="5" class="muted">暂无归属记录</td></tr>';
+      }).catch(function () { msg('加载归属失败', true); });
+  }
+  document.getElementById('aCreate').onclick = function () {
+    if (!dept || !key()) { msg('请选择科室并输入口令', true); return; }
+    fetch('/api/medical-group-assignments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Group-Edit-Key': key() },
+      body: JSON.stringify({
+        deptCode: dept,
+        doctorId: document.getElementById('aDoctor').value.trim(),
+        doctorName: document.getElementById('aName').value.trim(),
+        groupCode: document.getElementById('aGroup').value,
+        effectiveFrom: document.getElementById('aFrom').value
+      })
+    }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (x) {
+        if (!x.ok) { msg(x.j.error || '保存失败', true); return; }
+        msg('归属已保存');
+        document.getElementById('aDoctor').value = '';
+        document.getElementById('aName').value = '';
+        loadPeople();
+        loadArchive();
+      }).catch(function () { msg('保存失败', true); });
+  };
+
+  // ---- 轮换 ----
+  document.getElementById('rLoad').onclick = function () {
+    if (!dept) return;
+    var fromG = document.getElementById('rFromG').value;
+    var day = document.getElementById('rFrom').value;
+    if (!fromG || !day) { msg('请选择生效日和原组', true); return; }
+    fetch('/api/medical-group-assignments/' + encodeURIComponent(dept))
+      .then(function (r) { return r.json(); }).then(function (j) {
+        var ref = new Date(day + 'T00:00:00');
+        rRows = (j.assignments || []).filter(function (a) {
+          if (a.groupCode !== fromG) return false;
+          var f = a.effectiveFrom ? new Date(a.effectiveFrom) : null;
+          var t = a.effectiveTo ? new Date(a.effectiveTo) : null;
+          if (!f || f > ref) return false;
+          if (t && ref >= t) return false;
+          return true;
+        }).map(function (a) {
+          return { doctorId: a.doctorId, doctorName: a.doctorName, fromGroupCode: a.groupCode, toGroupCode: '', include: true };
+        });
+        renderRotMembers();
+        previewSnapshots = null;
+        document.getElementById('rPreviewBox').hidden = true;
+        msg('已加载 ' + rRows.length + ' 人');
+      }).catch(function () { msg('加载人员失败', true); });
+  };
+  function renderRotMembers() {
+    var toG = document.getElementById('rToG').value;
+    var html = '<table><thead><tr><th>包含</th><th>医生</th><th>ID</th></tr></thead><tbody>';
+    rRows.forEach(function (r, i) {
+      html += '<tr><td><input type="checkbox" data-i="' + i + '" ' + (r.include ? 'checked' : '') + ' /></td>' +
+        '<td>' + esc(r.doctorName) + '</td><td>' + esc(r.doctorId) + '</td></tr>';
+    });
+    html += '</tbody></table>';
+    document.getElementById('rMembers').innerHTML = html || '<span class="muted">无人员</span>';
+    document.querySelectorAll('#rMembers input[type=checkbox]').forEach(function (cb) {
+      cb.onchange = function () {
+        var i = Number(cb.getAttribute('data-i'));
+        rRows[i].include = cb.checked;
+        previewSnapshots = null;
+        document.getElementById('rPreviewBox').hidden = true;
+      };
+    });
+  }
+  document.getElementById('rPreview').onclick = function () {
+    if (!dept) return;
+    var toG = document.getElementById('rToG').value;
+    var day = document.getElementById('rFrom').value;
+    if (!toG || !day || !rRows.length) { msg('请加载人员并选择目标组', true); return; }
+    var rotations = rRows.filter(function (r) { return r.include; }).map(function (r) {
+      return { doctorId: r.doctorId, doctorName: r.doctorName, fromGroupCode: r.fromGroupCode, toGroupCode: toG };
+    });
+    if (!rotations.length) { msg('未勾选任何医生', true); return; }
+    var body = { deptCode: dept, effectiveFrom: day, rotations: rotations, reason: document.getElementById('rReason').value || '' };
+    fetch('/api/medical-group-assignments/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j.valid === false) {
+        msg('预览未通过：' + ((j.errors || []).concat(j.conflicts || []).join('；')), true);
+        document.getElementById('rPreviewBox').hidden = true;
+        return;
+      }
+      previewSnapshots = j.assignmentSnapshots || [];
+      body.assignmentSnapshots = previewSnapshots;
+      window.__rotBody = body;
+      document.getElementById('rBefore').textContent = JSON.stringify(j.before, null, 2);
+      document.getElementById('rAfter').textContent = JSON.stringify(j.after, null, 2);
+      document.getElementById('rPreviewBox').hidden = false;
+      msg('预览成功，确认后保存');
+    }).catch(function () { msg('预览失败', true); });
+  };
+  document.getElementById('rSave').onclick = function () {
+    if (!dept || !key() || !window.__rotBody) { msg('请先预览', true); return; }
+    var body = window.__rotBody;
+    fetch('/api/medical-group-assignments/batch-rotation', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Group-Edit-Key': key() },
+      body: JSON.stringify(body)
+    }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (x) {
+        if (!x.ok) { msg(x.j.error || '保存失败', true); return; }
+        msg('轮换已保存');
+        document.getElementById('rPreviewBox').hidden = true;
+        window.__rotBody = null;
+        previewSnapshots = null;
+        loadArchive();
+        loadPeople();
+      }).catch(function () { msg('保存失败', true); });
+  };
+
+  // tabs
+  document.querySelectorAll('.tabs button').forEach(function (btn) {
+    btn.onclick = function () {
+      document.querySelectorAll('.tabs button').forEach(function (b) { b.classList.remove('active'); });
+      btn.classList.add('active');
+      document.querySelectorAll('.panel').forEach(function (p) { p.classList.remove('show'); });
+      document.getElementById('tab-' + btn.getAttribute('data-tab')).classList.add('show');
+    };
+  });
+  document.getElementById('dept').onchange = onDeptChange;
+
+  // 从工作量页带入 dept
+  var q = new URLSearchParams(location.search).get('deptCode');
+  loadDepts().then && loadDepts();
+  if (q) {
+    setTimeout(function () {
+      var sel = document.getElementById('dept');
+      sel.value = q;
+      onDeptChange();
+    }, 300);
+  }
+})();
+</script>
+</body>
+</html>

@@ -44,6 +44,7 @@
 <header>
   <h1>医疗组工作量统计</h1>
   <span class="dept-name" id="deptTitle">未选择科室</span>
+  <a id="lnkGroups" href="groups.html" style="margin-left:auto;color:#fff;background:rgba(255,255,255,.18);padding:6px 14px;border-radius:999px;text-decoration:none;font-size:14px;font-weight:600;">组别管理</a>
 </header>
 <main>
   <div class="toolbar">
@@ -150,6 +151,10 @@
   function setDeptTitle(name, code) {
     deptName = name || code || '';
     document.getElementById('deptTitle').textContent = deptName || '未选择科室';
+    var a = document.getElementById('lnkGroups');
+    if (a) {
+      a.href = code ? ('groups.html?deptCode=' + encodeURIComponent(code)) : 'groups.html';
+    }
   }
 
   function loadDepartments(selectedCode) {
