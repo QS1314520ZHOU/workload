@@ -30,7 +30,24 @@
     th { background: #f8fafc; color: #475569; font-size: 13px; position: sticky; top: 0; cursor: pointer; user-select: none; }
     th:first-child, td:first-child { text-align: left; }
     tr:hover td { background: #f8fafc; }
+    tr.group-row { cursor: pointer; }
+    tr.group-row td:first-child::after { content: ' ›'; color: #94a3b8; font-weight: 400; }
     tr.total td { background: #eef4ff; font-weight: 700; color: #1d4ed8; border-top: 2px solid var(--blue); }
+    .modal-mask { position: fixed; inset: 0; background: rgba(15,23,42,.45); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .modal-mask[hidden] { display: none !important; }
+    .modal { background: #fff; border-radius: 12px; width: min(960px, 100%); max-height: min(86vh, 900px); display: flex; flex-direction: column; box-shadow: 0 16px 40px rgba(15,23,42,.2); }
+    .modal-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid #e2e8f0; }
+    .modal-head h2 { margin: 0; font-size: 16px; flex: 1; }
+    .modal-head button { height: 32px; padding: 0 12px; border: 1px solid #cbd5e1; background: #fff; border-radius: 6px; cursor: pointer; }
+    .modal-body { padding: 12px 18px 18px; overflow: auto; }
+    .detail-section { margin-bottom: 16px; }
+    .detail-section h3 { margin: 0 0 8px; font-size: 14px; color: #334155; }
+    .detail-section h3 span { color: #94a3b8; font-weight: 400; font-size: 12px; margin-left: 6px; }
+    .detail-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .detail-table th, .detail-table td { padding: 7px 8px; border-bottom: 1px solid #f1f5f9; text-align: left; }
+    .detail-table th { background: #f8fafc; color: #64748b; font-weight: 600; position: sticky; top: 0; }
+    .detail-table td.num, .detail-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .detail-empty { color: #94a3b8; padding: 10px 0; font-size: 13px; }
     .state { background: #fff; border: 1px dashed #cbd5e1; border-radius: 10px; padding: 28px; text-align: center; color: #64748b; }
     .state.err { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
     details.more { margin-top: 10px; font-size: 12px; color: #94a3b8; }
@@ -99,6 +116,18 @@
     </details>
   </div>
 </main>
+
+<!-- 医疗组明细 -->
+<div class="modal-mask" id="detailMask" hidden>
+  <div class="modal" role="dialog" aria-labelledby="detailTitle">
+    <div class="modal-head">
+      <h2 id="detailTitle">明细</h2>
+      <button type="button" id="detailClose">关闭</button>
+    </div>
+    <div class="modal-body" id="detailBody">加载中…</div>
+  </div>
+</div>
+
 <script>
 (function () {
   var sortKey = '';
@@ -183,8 +212,12 @@
     lastData = data;
     document.getElementById('result').hidden = false;
     setDeptTitle(data.deptName, data.deptCode);
-    var s0 = String(data.startTime || '').replace('T', ' ').replace(/:00$/, '');
-    var e0 = String(data.endTime || '').replace('T', ' ').replace(/:00$/, '');
+    function shortDate(iso) {
+      var t = String(iso || '').split('T')[0];
+      return t || '';
+    }
+    var s0 = shortDate(data.startTime);
+    var e0 = shortDate(data.endTime);
     document.getElementById('rangeLabel').textContent = s0 + ' ~ ' + e0;
 
     var s = data.summary || {};
@@ -214,8 +247,9 @@
       });
     }
 
-    function tr(name, c, cls) {
-      return '<tr class="' + (cls || '') + '">' +
+    function tr(name, c, cls, clickable) {
+      return '<tr class="' + (cls || '') + (clickable ? ' group-row' : '') + '"' +
+        (clickable ? ' data-group="' + esc(name) + '" title="点击查看明细"' : '') + '>' +
         '<td>' + esc(name) + '</td>' +
         '<td>' + n(c.admissionCount) + '</td>' +
         '<td>' + n(c.transferCount) + '</td>' +
@@ -226,14 +260,18 @@
         '<td>' + n(c.tracheotomyCount) + '</td>' +
         '<td>' + n(c.crrtPatientCount) + '</td></tr>';
     }
-    var html = rows.map(function (r) { return tr(r.groupName, r.counts || {}); }).join('');
+    var html = rows.map(function (r) { return tr(r.groupName, r.counts || {}, '', true); }).join('');
     if (!rows.length) {
       html = '<tr><td colspan="9" style="text-align:center;color:#94a3b8;padding:24px">当前周期暂无数据</td></tr>';
     }
-    html += tr('全科室合计', s, 'total');
+    html += tr('全科室合计', s, 'total', false);
     document.getElementById('tbody').innerHTML = html;
+    document.querySelectorAll('tr.group-row').forEach(function (row) {
+      row.addEventListener('click', function () {
+        openDetail(row.getAttribute('data-group'));
+      });
+    });
 
-    // 说明收进折叠区，不占主界面
     var notes = [];
     (data.qualityNotes || []).forEach(function (x) { notes.push('<p>' + esc(x) + '</p>'); });
     if (notes.length) {
@@ -243,6 +281,94 @@
       document.getElementById('moreBox').hidden = true;
     }
   }
+
+  function shortDateOnly(iso) {
+    return String(iso || '').split('T')[0];
+  }
+
+  function openDetail(groupName) {
+    var dept = (document.getElementById('dept').value || '').trim();
+    var range = resolveRange();
+    if (!dept || !range || !groupName) return;
+    var mask = document.getElementById('detailMask');
+    document.getElementById('detailTitle').textContent = groupName + ' · 明细';
+    document.getElementById('detailBody').innerHTML = '<div class="detail-empty">加载中…</div>';
+    mask.hidden = false;
+    var url = '/api/workload/group-detail?deptCode=' + encodeURIComponent(dept) +
+      '&startTime=' + encodeURIComponent(range[0]) +
+      '&endTime=' + encodeURIComponent(range[1]) +
+      '&groupName=' + encodeURIComponent(groupName);
+    fetch(url).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j.success) {
+        document.getElementById('detailBody').innerHTML =
+          '<div class="detail-empty">' + esc(j.error || '明细加载失败') + '</div>';
+        return;
+      }
+      document.getElementById('detailBody').innerHTML = renderDetail(j);
+    }).catch(function (e) {
+      document.getElementById('detailBody').innerHTML =
+        '<div class="detail-empty">明细加载失败：' + esc(e.message || e) + '</div>';
+    });
+  }
+
+  function tableHtml(title, sub, cols, rows) {
+    var h = '<div class="detail-section"><h3>' + esc(title) +
+      (sub ? '<span>' + esc(sub) + '</span>' : '') + '</h3>';
+    if (!rows || !rows.length) {
+      return h + '<div class="detail-empty">无记录</div></div>';
+    }
+    h += '<table class="detail-table"><thead><tr>' +
+      cols.map(function (c) { return '<th class="' + (c.num ? 'num' : '') + '">' + esc(c.label) + '</th>'; }).join('') +
+      '</tr></thead><tbody>';
+    rows.forEach(function (r) {
+      h += '<tr>' + cols.map(function (c) {
+        return '<td class="' + (c.num ? 'num' : '') + '">' + esc(c.get(r)) + '</td>';
+      }).join('') + '</tr>';
+    });
+    return h + '</tbody></table></div>';
+  }
+
+  function renderDetail(j) {
+    var c = j.counts || {};
+    var head = '<div class="detail-section"><h3>汇总' +
+      '<span>收治 ' + n(c.admissionCount) + ' · 转科 ' + n(c.transferCount) +
+      ' · 出院 ' + n(c.dischargeCount) + ' · 操作 ' + n(c.operationCount) +
+      ' · CRRT ' + n(c.crrtPatientCount) + ' 人</span></h3></div>';
+
+    var patientCols = [
+      { label: '时间', get: function (r) { return shortDateOnly(r.eventTime); } },
+      { label: '患者', get: function (r) { return r.name || '-'; } },
+      { label: '住院号', get: function (r) { return r.hisPid || r.mrn || '-'; } },
+      { label: '床号', get: function (r) { return r.hisBed || '-'; } },
+      { label: '管床医生', get: function (r) { return r.bedDoctor || '-'; } },
+      { label: '备注', get: function (r) { return r.dischargedType || r.dischargedDepartment || r.medicalGroupRaw || ''; } }
+    ];
+    var opCols = [
+      { label: '时间', get: function (r) { return shortDateOnly(r.orderTime); } },
+      { label: '类别', get: function (r) { return r.categoryLabel; } },
+      { label: '医嘱', get: function (r) { return r.orderName; } },
+      { label: '开立医生', get: function (r) { return r.orderDoctor || r.orderDoctorID || '-'; } }
+    ];
+    var crrtCols = [
+      { label: '首次时间', get: function (r) { return shortDateOnly(r.eventTime); } },
+      { label: '住院号', get: function (r) { return r.hisPid; } },
+      { label: '医嘱', get: function (r) { return r.orderName; } }
+    ];
+
+    return head +
+      tableHtml('收治', '(' + (j.admissions || []).length + ')', patientCols, j.admissions) +
+      tableHtml('转科', '(' + (j.transfers || []).length + ')', patientCols, j.transfers) +
+      tableHtml('出院', '(' + (j.discharges || []).length + ')', patientCols, j.discharges) +
+      tableHtml('操作医嘱', '(' + (j.operations || []).length + ')', opCols, j.operations) +
+      tableHtml('CRRT患者', '(' + (j.crrtPatients || []).length + ')', crrtCols, j.crrtPatients);
+  }
+
+  document.getElementById('detailClose').addEventListener('click', function () {
+    document.getElementById('detailMask').hidden = true;
+  });
+  document.getElementById('detailMask').addEventListener('click', function (e) {
+    if (e.target === this) this.hidden = true;
+  });
 
   function query() {
     var dept = (document.getElementById('dept').value || '').trim();

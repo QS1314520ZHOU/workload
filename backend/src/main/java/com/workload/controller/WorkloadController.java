@@ -61,4 +61,23 @@ public class WorkloadController {
                     .body(Map.of("error", "获取科室列表失败"));
         }
     }
+
+    /** 医疗组明细：点行下钻 */
+    @GetMapping("/group-detail")
+    public ResponseEntity<?> groupDetail(
+            @RequestParam String deptCode,
+            @RequestParam String startTime,
+            @RequestParam String endTime,
+            @RequestParam String groupName) {
+        try {
+            Map<String, Object> body = workloadService.loadGroupDetail(deptCode, startTime, endTime, groupName);
+            return ResponseEntity.ok(body);
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", ex.getMessage()));
+        } catch (Exception ex) {
+            log.error("group detail failed dept={} group={}", deptCode, groupName, ex);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("success", false, "error", "明细查询失败：" + ex.getMessage()));
+        }
+    }
 }
