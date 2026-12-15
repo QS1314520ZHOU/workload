@@ -270,10 +270,10 @@ public class WorkloadService {
         List<Map<String, Object>> crrtPatients = new ArrayList<>();
         if (wantOp || wantCrrt) {
             Set<String> hisPids = loadDeptHisPids(dept, notes);
-            // metric=all 时不按类别过滤，否则 classify 结果永远不等于 "all"
+            // metric=all 时不按类别过滤；needOps 用 wantOp，不能用 opFilter!=null（all 时 filter 为 null）
             String opFilter = wantOp && !"all".equals(m) ? m : null;
             loadOperationDetail(dept, hisPids, from, to, target, aliases,
-                    operations, crrtPatients, notes, opFilter, wantCrrt);
+                    operations, crrtPatients, notes, opFilter, wantOp, wantCrrt);
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -317,6 +317,7 @@ public class WorkloadService {
                                      List<Map<String, Object>> crrtPatients,
                                      List<String> notes,
                                      String opCategoryFilter,
+                                     boolean wantOperations,
                                      boolean wantCrrt) {
         MongoTemplate center = centerProvider.getIfAvailable();
         if (center == null) {
@@ -340,7 +341,7 @@ public class WorkloadService {
         Set<String> seenOrderKeys = new HashSet<>();
         Set<String> bronchDayKeys = new HashSet<>();
         Map<String, Document> crrtFirstByPid = new HashMap<>();
-        boolean needOps = opCategoryFilter != null;
+        boolean needOps = wantOperations;
 
         for (int i = 0; i < pidList.size(); i += batchSize) {
             List<String> batch = pidList.subList(i, Math.min(i + batchSize, pidList.size()));
@@ -381,15 +382,17 @@ public class WorkloadService {
                 String category = classifyOperation(name);
                 if (category == null) continue;
                 if (opCategoryFilter != null && !opCategoryFilter.equals(category)) continue;
-                if (!targetGroup.equals(group)) continue;
 
                 if ("bronchoscopy".equals(category)) {
+                    // 与汇总一致：同患者同日先全局占坑，再判断是否本组（避免跨组同日被本组重复计入）
                     String dayKey = pid + "|" + bronchDayKey(orderTime, order);
-                    if (bronchDayKeys.add(dayKey)) {
+                    boolean first = bronchDayKeys.add(dayKey);
+                    if (first && targetGroup.equals(group)) {
                         operations.add(opDetail(order, category, group));
                     }
                     continue;
                 }
+                if (!targetGroup.equals(group)) continue;
                 String orderKey = order.getString("orderID");
                 if (orderKey == null || orderKey.isBlank()) orderKey = String.valueOf(order.get("_id"));
                 if (!seenOrderKeys.add(category + "|" + orderKey)) continue;

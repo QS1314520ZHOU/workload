@@ -137,6 +137,8 @@
   var sortDir = 1;
   var lastData = null;
   var deptName = '';
+  var querySeq = 0;
+  var detailSeq = 0;
 
   function pad(n) { return String(n).padStart(2, '0'); }
   function fmt(d) {
@@ -182,14 +184,15 @@
       endExclusive.getFullYear() + '-' + pad(endExclusive.getMonth() + 1) + '-' + pad(endExclusive.getDate());
   }
 
-  /** 手选起止日期 → 自动切到「自定义」并按该区间查询 */
+  /** 手选起止日期 → 自动切到「自定义」；两端都齐了再查询，避免中间态旧结果覆盖 */
   function onDatePicked() {
     var period = document.getElementById('period');
     if (period.value !== 'custom') {
       period.value = 'custom';
     }
-    var range = resolveRange();
-    if (range) query();
+    var a = document.getElementById('start').value;
+    var b = document.getElementById('end').value;
+    if (a && b && resolveRange()) query();
   }
 
   function show(el, html, isErr) {
@@ -242,7 +245,14 @@
       return t || '';
     }
     var s0 = shortDate(data.startTime);
-    var e0 = shortDate(data.endTime);
+    // API 的 endTime 为右开区间次日，展示时收成含尾日期
+    var eExclusive = new Date(String(data.endTime || '').split('T')[0] + 'T00:00:00');
+    if (!isNaN(eExclusive.getTime())) {
+      eExclusive.setDate(eExclusive.getDate() - 1);
+      var e0 = eExclusive.getFullYear() + '-' + pad(eExclusive.getMonth() + 1) + '-' + pad(eExclusive.getDate());
+    } else {
+      e0 = shortDate(data.endTime);
+    }
     document.getElementById('rangeLabel').textContent = s0 + ' ~ ' + e0;
 
     var s = data.summary || {};
@@ -346,12 +356,14 @@
     document.getElementById('detailTitle').textContent = groupName + ' · ' + label + '明细';
     document.getElementById('detailBody').innerHTML = '<div class="detail-empty">加载中…</div>';
     mask.hidden = false;
+    var seq = ++detailSeq;
     var url = '/api/workload/group-detail?deptCode=' + encodeURIComponent(dept) +
       '&startTime=' + encodeURIComponent(range[0]) +
       '&endTime=' + encodeURIComponent(range[1]) +
       '&groupName=' + encodeURIComponent(groupName) +
       '&metric=' + encodeURIComponent(metric);
     fetch(url).then(function (r) { return r.json(); }).then(function (j) {
+      if (seq !== detailSeq) return;
       if (!j.success) {
         document.getElementById('detailBody').innerHTML =
           '<div class="detail-empty">' + esc(j.error || '明细加载失败') + '</div>';
@@ -359,6 +371,7 @@
       }
       document.getElementById('detailBody').innerHTML = renderDetail(j, metric);
     }).catch(function (e) {
+      if (seq !== detailSeq) return;
       document.getElementById('detailBody').innerHTML =
         '<div class="detail-empty">明细加载失败：' + esc(e.message || e) + '</div>';
     });
@@ -384,8 +397,14 @@
   function renderDetail(j, metric) {
     var c = j.counts || {};
     var m = metric || j.metric || 'all';
+    var endIncl = shortDateOnly(j.endTime);
+    var eDate = new Date(endIncl + 'T00:00:00');
+    if (!isNaN(eDate.getTime())) {
+      eDate.setDate(eDate.getDate() - 1);
+      endIncl = eDate.getFullYear() + '-' + pad(eDate.getMonth() + 1) + '-' + pad(eDate.getDate());
+    }
     var head = '<div class="detail-section"><h3>' + esc(METRIC_LABEL[m] || m) +
-      '<span>' + esc(j.groupName || '') + ' · ' + shortDateOnly(j.startTime) + ' ~ ' + shortDateOnly(j.endTime) + '</span></h3></div>';
+      '<span>' + esc(j.groupName || '') + ' · ' + shortDateOnly(j.startTime) + ' ~ ' + endIncl + '</span></h3></div>';
 
     var patientCols = [
       { label: '时间', get: function (r) { return shortDateOnly(r.eventTime); } },
@@ -448,12 +467,14 @@
     st.innerHTML = '<span class="spin"></span>正在查询…';
     document.getElementById('result').hidden = true;
 
+    var seq = ++querySeq;
     var url = '/api/workload/medical-groups?deptCode=' + encodeURIComponent(dept) +
       '&startTime=' + encodeURIComponent(range[0]) +
       '&endTime=' + encodeURIComponent(range[1]);
     fetch(url).then(function (r) {
       return r.json().then(function (j) { return { ok: r.ok, j: j }; });
     }).then(function (x) {
+      if (seq !== querySeq) return;
       if (!x.ok || x.j.success === false) {
         show(st, esc((x.j && x.j.error) || '查询失败'), true);
         return;
@@ -461,6 +482,7 @@
       st.hidden = true;
       render(x.j);
     }).catch(function (e) {
+      if (seq !== querySeq) return;
       show(st, '查询失败：' + esc(e.message || e), true);
     });
   }
