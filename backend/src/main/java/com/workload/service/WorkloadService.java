@@ -186,16 +186,28 @@ public class WorkloadService {
     }
 
     /**
-     * 单个医疗组明细：收治/转科/出院患者 + 操作医嘱 + CRRT 患者列表。
-     * groupName 为显示名（与列表行一致，含别名映射后）。
+     * 单个医疗组明细。
+     * metric：admission|transfer|discharge|deep|intubation|bronchoscopy|tracheotomy|crrt|all（默认 all）
+     * 每种指标只返回对应明细，避免全部混在一起。
      */
-    public Map<String, Object> loadGroupDetail(String deptCode, String startTime, String endTime, String groupName) {
+    public Map<String, Object> loadGroupDetail(String deptCode, String startTime, String endTime,
+                                               String groupName, String metric) {
         String dept = normalizeDept(deptCode);
         Date from = parseTime(startTime);
         Date to = parseTime(endTime);
         if (!to.after(from)) throw new IllegalArgumentException("endTime 必须晚于 startTime");
         if (groupName == null || groupName.isBlank()) throw new IllegalArgumentException("groupName 不能为空");
         String target = groupName.trim();
+        String m = (metric == null || metric.isBlank()) ? "all" : metric.trim().toLowerCase(Locale.ROOT);
+
+        boolean wantAdmission = "all".equals(m) || "admission".equals(m);
+        boolean wantTransfer = "all".equals(m) || "transfer".equals(m);
+        boolean wantDischarge = "all".equals(m) || "discharge".equals(m);
+        boolean wantOp = "all".equals(m) || Set.of("deep", "intubation", "bronchoscopy", "tracheotomy").contains(m);
+        boolean wantCrrt = "all".equals(m) || "crrt".equals(m);
+        if (!wantAdmission && !wantTransfer && !wantDischarge && !wantOp && !wantCrrt) {
+            throw new IllegalArgumentException("未知 metric：" + metric);
+        }
 
         Map<String, String> aliases = safeAliases(dept);
         List<String> quality = new ArrayList<>();
@@ -204,74 +216,86 @@ public class WorkloadService {
         List<Map<String, Object>> admissions = new ArrayList<>();
         List<Map<String, Object>> transfers = new ArrayList<>();
         List<Map<String, Object>> discharges = new ArrayList<>();
-        for (Document doc : loadEventDocs(dept, from, to, "admission", notes)) {
-            String g = displayGroup(resolvePatientGroup(doc, firstDate(doc, "icuAdmissionTime")), aliases);
-            if (!target.equals(g)) continue;
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("type", "admission");
-            m.put("name", doc.getString("name"));
-            m.put("hisPid", doc.getString("hisPid"));
-            m.put("mrn", doc.getString("mrn"));
-            m.put("hisBed", doc.getString("hisBed"));
-            m.put("bedDoctor", doc.getString("bedDoctor"));
-            m.put("medicalGroupRaw", doc.getString("medicalGroup"));
-            m.put("eventTime", fmtDate(firstDate(doc, "icuAdmissionTime")));
-            admissions.add(m);
+        if (wantAdmission) {
+            for (Document doc : loadEventDocs(dept, from, to, "admission", notes)) {
+                String g = displayGroup(resolvePatientGroup(doc, firstDate(doc, "icuAdmissionTime")), aliases);
+                if (!target.equals(g)) continue;
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("type", "admission");
+                item.put("name", doc.getString("name"));
+                item.put("hisPid", doc.getString("hisPid"));
+                item.put("mrn", doc.getString("mrn"));
+                item.put("hisBed", doc.getString("hisBed"));
+                item.put("bedDoctor", doc.getString("bedDoctor"));
+                item.put("medicalGroupRaw", doc.getString("medicalGroup"));
+                item.put("eventTime", fmtDate(firstDate(doc, "icuAdmissionTime")));
+                admissions.add(item);
+            }
         }
-        for (Document doc : loadEventDocs(dept, from, to, "transfer", notes)) {
-            String g = displayGroup(resolvePatientGroup(doc, firstDate(doc, "icuDischargeTime", "dischargeTime")), aliases);
-            if (!target.equals(g)) continue;
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("type", "transfer");
-            m.put("name", doc.getString("name"));
-            m.put("hisPid", doc.getString("hisPid"));
-            m.put("mrn", doc.getString("mrn"));
-            m.put("hisBed", doc.getString("hisBed"));
-            m.put("bedDoctor", doc.getString("bedDoctor"));
-            m.put("dischargedType", doc.getString("dischargedType"));
-            m.put("dischargedDepartment", doc.getString("dischargedDepartment"));
-            m.put("eventTime", fmtDate(firstDate(doc, "icuDischargeTime", "dischargeTime")));
-            transfers.add(m);
+        if (wantTransfer) {
+            for (Document doc : loadEventDocs(dept, from, to, "transfer", notes)) {
+                String g = displayGroup(resolvePatientGroup(doc, firstDate(doc, "icuDischargeTime", "dischargeTime")), aliases);
+                if (!target.equals(g)) continue;
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("type", "transfer");
+                item.put("name", doc.getString("name"));
+                item.put("hisPid", doc.getString("hisPid"));
+                item.put("mrn", doc.getString("mrn"));
+                item.put("hisBed", doc.getString("hisBed"));
+                item.put("bedDoctor", doc.getString("bedDoctor"));
+                item.put("dischargedType", doc.getString("dischargedType"));
+                item.put("dischargedDepartment", doc.getString("dischargedDepartment"));
+                item.put("eventTime", fmtDate(firstDate(doc, "icuDischargeTime", "dischargeTime")));
+                transfers.add(item);
+            }
         }
-        for (Document doc : loadEventDocs(dept, from, to, "discharge", notes)) {
-            String g = displayGroup(resolvePatientGroup(doc, firstDate(doc, "icuDischargeTime", "dischargeTime")), aliases);
-            if (!target.equals(g)) continue;
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("type", "discharge");
-            m.put("name", doc.getString("name"));
-            m.put("hisPid", doc.getString("hisPid"));
-            m.put("mrn", doc.getString("mrn"));
-            m.put("hisBed", doc.getString("hisBed"));
-            m.put("bedDoctor", doc.getString("bedDoctor"));
-            m.put("dischargedType", doc.getString("dischargedType"));
-            m.put("eventTime", fmtDate(firstDate(doc, "icuDischargeTime", "dischargeTime")));
-            discharges.add(m);
+        if (wantDischarge) {
+            for (Document doc : loadEventDocs(dept, from, to, "discharge", notes)) {
+                String g = displayGroup(resolvePatientGroup(doc, firstDate(doc, "icuDischargeTime", "dischargeTime")), aliases);
+                if (!target.equals(g)) continue;
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("type", "discharge");
+                item.put("name", doc.getString("name"));
+                item.put("hisPid", doc.getString("hisPid"));
+                item.put("mrn", doc.getString("mrn"));
+                item.put("hisBed", doc.getString("hisBed"));
+                item.put("bedDoctor", doc.getString("bedDoctor"));
+                item.put("dischargedType", doc.getString("dischargedType"));
+                item.put("eventTime", fmtDate(firstDate(doc, "icuDischargeTime", "dischargeTime")));
+                discharges.add(item);
+            }
         }
 
-        // 操作明细
-        Set<String> hisPids = loadDeptHisPids(dept, notes);
         List<Map<String, Object>> operations = new ArrayList<>();
         List<Map<String, Object>> crrtPatients = new ArrayList<>();
-        loadOperationDetail(dept, hisPids, from, to, target, aliases, operations, crrtPatients, notes);
+        if (wantOp || wantCrrt) {
+            Set<String> hisPids = loadDeptHisPids(dept, notes);
+            // metric=all 时不按类别过滤，否则 classify 结果永远不等于 "all"
+            String opFilter = wantOp && !"all".equals(m) ? m : null;
+            loadOperationDetail(dept, hisPids, from, to, target, aliases,
+                    operations, crrtPatients, notes, opFilter, wantCrrt);
+        }
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("success", true);
         result.put("deptCode", dept);
         result.put("deptName", resolveDeptName(dept));
         result.put("groupName", target);
+        result.put("metric", m);
         result.put("startTime", OUT_FMT.format(from.toInstant().atZone(HOSPITAL_ZONE)));
         result.put("endTime", OUT_FMT.format(to.toInstant().atZone(HOSPITAL_ZONE)));
-        result.put("admissions", admissions);
-        result.put("transfers", transfers);
-        result.put("discharges", discharges);
-        result.put("operations", operations);
-        result.put("crrtPatients", crrtPatients);
-        result.put("counts", Map.of(
-                "admissionCount", admissions.size(),
-                "transferCount", transfers.size(),
-                "dischargeCount", discharges.size(),
-                "operationCount", operations.size(),
-                "crrtPatientCount", crrtPatients.size()));
+        if (wantAdmission) result.put("admissions", admissions);
+        if (wantTransfer) result.put("transfers", transfers);
+        if (wantDischarge) result.put("discharges", discharges);
+        if (wantOp) result.put("operations", operations);
+        if (wantCrrt) result.put("crrtPatients", crrtPatients);
+        Map<String, Object> counts = new LinkedHashMap<>();
+        if (wantAdmission) counts.put("admissionCount", admissions.size());
+        if (wantTransfer) counts.put("transferCount", transfers.size());
+        if (wantDischarge) counts.put("dischargeCount", discharges.size());
+        if (wantOp) counts.put("operationCount", operations.size());
+        if (wantCrrt) counts.put("crrtPatientCount", crrtPatients.size());
+        result.put("counts", counts);
         result.put("qualityNotes", quality);
         result.put("notes", notes);
         return result;
@@ -291,7 +315,9 @@ public class WorkloadService {
                                      String targetGroup, Map<String, String> aliases,
                                      List<Map<String, Object>> operations,
                                      List<Map<String, Object>> crrtPatients,
-                                     List<String> notes) {
+                                     List<String> notes,
+                                     String opCategoryFilter,
+                                     boolean wantCrrt) {
         MongoTemplate center = centerProvider.getIfAvailable();
         if (center == null) {
             notes.add("医嘱数据源未配置");
@@ -314,6 +340,7 @@ public class WorkloadService {
         Set<String> seenOrderKeys = new HashSet<>();
         Set<String> bronchDayKeys = new HashSet<>();
         Map<String, Document> crrtFirstByPid = new HashMap<>();
+        boolean needOps = opCategoryFilter != null;
 
         for (int i = 0; i < pidList.size(); i += batchSize) {
             List<String> batch = pidList.subList(i, Math.min(i + batchSize, pidList.size()));
@@ -339,7 +366,7 @@ public class WorkloadService {
                 String group = displayGroup(
                         resolveOrderGroup(dept, orderDoctorId, orderTime, pid, pidMedicalGroup), aliases);
 
-                if (CRRT.matcher(name).find()) {
+                if (wantCrrt && CRRT.matcher(name).find()) {
                     Document prev = crrtFirstByPid.get(pid);
                     if (prev == null || (orderTime != null && (
                             prev.get("orderTime") == null
@@ -348,8 +375,12 @@ public class WorkloadService {
                     }
                     continue;
                 }
+                if (!needOps) continue;
+                if (CRRT.matcher(name).find()) continue;
+
                 String category = classifyOperation(name);
                 if (category == null) continue;
+                if (opCategoryFilter != null && !opCategoryFilter.equals(category)) continue;
                 if (!targetGroup.equals(group)) continue;
 
                 if ("bronchoscopy".equals(category)) {
@@ -366,19 +397,21 @@ public class WorkloadService {
             }
         }
 
-        for (Map.Entry<String, Document> e : crrtFirstByPid.entrySet()) {
-            Document first = e.getValue();
-            Date orderTime = (Date) first.get("orderTime");
-            String orderDoctorId = first.getString("orderDoctorID");
-            String group = displayGroup(resolveOrderGroup(dept,
-                    orderDoctorId == null ? null : orderDoctorId.trim(), orderTime, e.getKey(), pidMedicalGroup), aliases);
-            if (!targetGroup.equals(group)) continue;
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("type", "crrt");
-            m.put("hisPid", e.getKey());
-            m.put("eventTime", fmtDate(orderTime));
-            m.put("orderName", first.getString("orderName"));
-            crrtPatients.add(m);
+        if (wantCrrt) {
+            for (Map.Entry<String, Document> e : crrtFirstByPid.entrySet()) {
+                Document first = e.getValue();
+                Date orderTime = (Date) first.get("orderTime");
+                String orderDoctorId = first.getString("orderDoctorID");
+                String group = displayGroup(resolveOrderGroup(dept,
+                        orderDoctorId == null ? null : orderDoctorId.trim(), orderTime, e.getKey(), pidMedicalGroup), aliases);
+                if (!targetGroup.equals(group)) continue;
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("type", "crrt");
+                m.put("hisPid", e.getKey());
+                m.put("eventTime", fmtDate(orderTime));
+                m.put("orderName", first.getString("orderName"));
+                crrtPatients.add(m);
+            }
         }
         operations.sort(Comparator.comparing(m -> String.valueOf(m.get("eventTime")),
                 Comparator.nullsLast(Comparator.reverseOrder())));

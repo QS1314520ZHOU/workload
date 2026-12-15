@@ -33,6 +33,9 @@
     tr.group-row { cursor: pointer; }
     tr.group-row td:first-child::after { content: ' ›'; color: #94a3b8; font-weight: 400; }
     tr.total td { background: #eef4ff; font-weight: 700; color: #1d4ed8; border-top: 2px solid var(--blue); }
+    #tbody td.drill, #tbody td.drill-name { cursor: pointer; }
+    #tbody td.drill:hover, #tbody td.drill-name:hover { background: #eef4ff !important; color: var(--blue); }
+    #tbody tr.total td.drill, #tbody tr.total td.drill-name { cursor: default; pointer-events: none; }
     .modal-mask { position: fixed; inset: 0; background: rgba(15,23,42,.45); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px; }
     .modal-mask[hidden] { display: none !important; }
     .modal { background: #fff; border-radius: 12px; width: min(960px, 100%); max-height: min(86vh, 900px); display: flex; flex-direction: column; box-shadow: 0 16px 40px rgba(15,23,42,.2); }
@@ -78,7 +81,7 @@
         <option value="custom">自定义</option>
       </select>
     </label>
-    <label id="rangeBox" hidden>起
+    <label id="rangeBox">起
       <input type="date" id="start" />
       止
       <input type="date" id="end" />
@@ -167,6 +170,28 @@
     return [fmt(s2), fmt(new Date(e2.getTime() + 86400000))];
   }
 
+  /** 把当前周期对应的起止日期写回输入框，避免显示与查询不一致 */
+  function syncDateInputsToPeriod() {
+    var r = resolveRange();
+    if (!r) return;
+    var startStr = r[0].split(' ')[0];
+    var endExclusive = new Date(r[1]);
+    endExclusive.setDate(endExclusive.getDate() - 1);
+    document.getElementById('start').value = startStr;
+    document.getElementById('end').value =
+      endExclusive.getFullYear() + '-' + pad(endExclusive.getMonth() + 1) + '-' + pad(endExclusive.getDate());
+  }
+
+  /** 手选起止日期 → 自动切到「自定义」并按该区间查询 */
+  function onDatePicked() {
+    var period = document.getElementById('period');
+    if (period.value !== 'custom') {
+      period.value = 'custom';
+    }
+    var range = resolveRange();
+    if (range) query();
+  }
+
   function show(el, html, isErr) {
     el.hidden = false;
     el.className = 'state' + (isErr ? ' err' : '');
@@ -247,28 +272,41 @@
       });
     }
 
-    function tr(name, c, cls, clickable) {
-      return '<tr class="' + (cls || '') + (clickable ? ' group-row' : '') + '"' +
-        (clickable ? ' data-group="' + esc(name) + '" title="点击查看明细"' : '') + '>' +
-        '<td>' + esc(name) + '</td>' +
-        '<td>' + n(c.admissionCount) + '</td>' +
-        '<td>' + n(c.transferCount) + '</td>' +
-        '<td>' + n(c.dischargeCount) + '</td>' +
-        '<td>' + n(c.deepVenousPunctureCount) + '</td>' +
-        '<td>' + n(c.intubationCount) + '</td>' +
-        '<td>' + n(c.bronchoscopyCount) + '</td>' +
-        '<td>' + n(c.tracheotomyCount) + '</td>' +
-        '<td>' + n(c.crrtPatientCount) + '</td></tr>';
+    function tr(name, c, cls) {
+      var g = esc(name);
+      var isTotal = !!cls;
+      var td = function (metric, val) {
+        var lab = METRIC_LABEL[metric] || metric;
+        if (isTotal) {
+          return '<td class="num">' + n(val) + '</td>';
+        }
+        return '<td class="num drill" data-group="' + g + '" data-metric="' + metric +
+          '" title="点击查看' + lab + '明细">' + n(val) + '</td>';
+      };
+      var nameAttrs = isTotal
+        ? ''
+        : ' class="drill-name" data-group="' + g + '" data-metric="admission" title="点击查看收治明细"';
+      return '<tr class="' + (cls || '') + '">' +
+        '<td' + nameAttrs + '>' + esc(name) + '</td>' +
+        td('admission', c.admissionCount) +
+        td('transfer', c.transferCount) +
+        td('discharge', c.dischargeCount) +
+        td('deep', c.deepVenousPunctureCount) +
+        td('intubation', c.intubationCount) +
+        td('bronchoscopy', c.bronchoscopyCount) +
+        td('tracheotomy', c.tracheotomyCount) +
+        td('crrt', c.crrtPatientCount) + '</tr>';
     }
-    var html = rows.map(function (r) { return tr(r.groupName, r.counts || {}, '', true); }).join('');
+    var html = rows.map(function (r) { return tr(r.groupName, r.counts || {}, ''); }).join('');
     if (!rows.length) {
       html = '<tr><td colspan="9" style="text-align:center;color:#94a3b8;padding:24px">当前周期暂无数据</td></tr>';
     }
-    html += tr('全科室合计', s, 'total', false);
+    html += tr('全科室合计', s, 'total');
     document.getElementById('tbody').innerHTML = html;
-    document.querySelectorAll('tr.group-row').forEach(function (row) {
-      row.addEventListener('click', function () {
-        openDetail(row.getAttribute('data-group'));
+    document.querySelectorAll('#tbody td.drill, #tbody td.drill-name').forEach(function (cell) {
+      cell.addEventListener('click', function (e) {
+        e.stopPropagation();
+        openDetail(cell.getAttribute('data-group'), cell.getAttribute('data-metric'));
       });
     });
 
@@ -286,25 +324,40 @@
     return String(iso || '').split('T')[0];
   }
 
-  function openDetail(groupName) {
+  var METRIC_LABEL = {
+    admission: '收治',
+    transfer: '转科',
+    discharge: '出院',
+    deep: '深静脉穿刺',
+    intubation: '气管插管',
+    bronchoscopy: '纤支镜',
+    tracheotomy: '气管切开',
+    crrt: 'CRRT患者',
+    all: '全部'
+  };
+
+  function openDetail(groupName, metric) {
     var dept = (document.getElementById('dept').value || '').trim();
     var range = resolveRange();
     if (!dept || !range || !groupName) return;
+    metric = metric || 'all';
     var mask = document.getElementById('detailMask');
-    document.getElementById('detailTitle').textContent = groupName + ' · 明细';
+    var label = METRIC_LABEL[metric] || metric;
+    document.getElementById('detailTitle').textContent = groupName + ' · ' + label + '明细';
     document.getElementById('detailBody').innerHTML = '<div class="detail-empty">加载中…</div>';
     mask.hidden = false;
     var url = '/api/workload/group-detail?deptCode=' + encodeURIComponent(dept) +
       '&startTime=' + encodeURIComponent(range[0]) +
       '&endTime=' + encodeURIComponent(range[1]) +
-      '&groupName=' + encodeURIComponent(groupName);
+      '&groupName=' + encodeURIComponent(groupName) +
+      '&metric=' + encodeURIComponent(metric);
     fetch(url).then(function (r) { return r.json(); }).then(function (j) {
       if (!j.success) {
         document.getElementById('detailBody').innerHTML =
           '<div class="detail-empty">' + esc(j.error || '明细加载失败') + '</div>';
         return;
       }
-      document.getElementById('detailBody').innerHTML = renderDetail(j);
+      document.getElementById('detailBody').innerHTML = renderDetail(j, metric);
     }).catch(function (e) {
       document.getElementById('detailBody').innerHTML =
         '<div class="detail-empty">明细加载失败：' + esc(e.message || e) + '</div>';
@@ -328,12 +381,11 @@
     return h + '</tbody></table></div>';
   }
 
-  function renderDetail(j) {
+  function renderDetail(j, metric) {
     var c = j.counts || {};
-    var head = '<div class="detail-section"><h3>汇总' +
-      '<span>收治 ' + n(c.admissionCount) + ' · 转科 ' + n(c.transferCount) +
-      ' · 出院 ' + n(c.dischargeCount) + ' · 操作 ' + n(c.operationCount) +
-      ' · CRRT ' + n(c.crrtPatientCount) + ' 人</span></h3></div>';
+    var m = metric || j.metric || 'all';
+    var head = '<div class="detail-section"><h3>' + esc(METRIC_LABEL[m] || m) +
+      '<span>' + esc(j.groupName || '') + ' · ' + shortDateOnly(j.startTime) + ' ~ ' + shortDateOnly(j.endTime) + '</span></h3></div>';
 
     var patientCols = [
       { label: '时间', get: function (r) { return shortDateOnly(r.eventTime); } },
@@ -355,6 +407,14 @@
       { label: '医嘱', get: function (r) { return r.orderName; } }
     ];
 
+    if (m === 'admission') return head + tableHtml('收治明细', '(' + (j.admissions || []).length + ')', patientCols, j.admissions);
+    if (m === 'transfer') return head + tableHtml('转科明细', '(' + (j.transfers || []).length + ')', patientCols, j.transfers);
+    if (m === 'discharge') return head + tableHtml('出院明细', '(' + (j.discharges || []).length + ')', patientCols, j.discharges);
+    if (m === 'crrt') return head + tableHtml('CRRT患者', '(' + (j.crrtPatients || []).length + ')', crrtCols, j.crrtPatients);
+    if (m === 'deep' || m === 'intubation' || m === 'bronchoscopy' || m === 'tracheotomy') {
+      return head + tableHtml((METRIC_LABEL[m] || m) + '明细', '(' + (j.operations || []).length + ')', opCols, j.operations);
+    }
+    // all
     return head +
       tableHtml('收治', '(' + (j.admissions || []).length + ')', patientCols, j.admissions) +
       tableHtml('转科', '(' + (j.transfers || []).length + ')', patientCols, j.transfers) +
@@ -408,9 +468,12 @@
   document.getElementById('btnQuery').addEventListener('click', query);
   document.getElementById('btnRefresh').addEventListener('click', query);
   document.getElementById('period').addEventListener('change', function () {
-    document.getElementById('rangeBox').hidden = this.value !== 'custom';
-    if (this.value !== 'custom') query();
+    // 切到今日/本周/本月时，把日期框同步成对应区间，再查询
+    if (this.value !== 'custom') syncDateInputsToPeriod();
+    query();
   });
+  document.getElementById('start').addEventListener('change', onDatePicked);
+  document.getElementById('end').addEventListener('change', onDatePicked);
   document.getElementById('dept').addEventListener('change', function () {
     var opt = this.options[this.selectedIndex];
     setDeptTitle(opt ? opt.textContent : '', this.value);
@@ -426,11 +489,7 @@
   });
 
   (function initDates() {
-    var now = new Date();
-    var p = function (x) { return String(x).padStart(2, '0'); };
-    document.getElementById('start').value = now.getFullYear() + '-' + p(now.getMonth() + 1) + '-01';
-    document.getElementById('end').value = now.getFullYear() + '-' + p(now.getMonth() + 1) + '-' + p(now.getDate());
-    document.getElementById('rangeBox').hidden = true;
+    syncDateInputsToPeriod();
   })();
 
   // ---- 宿主 postMessage ----

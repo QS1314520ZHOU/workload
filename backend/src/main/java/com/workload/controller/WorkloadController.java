@@ -62,20 +62,22 @@ public class WorkloadController {
         }
     }
 
-    /** 医疗组明细：点行下钻 */
+    /** 医疗组明细：按指标下钻（admission/transfer/discharge/deep/intubation/bronchoscopy/tracheotomy/crrt/all） */
     @GetMapping("/group-detail")
     public ResponseEntity<?> groupDetail(
             @RequestParam String deptCode,
             @RequestParam String startTime,
             @RequestParam String endTime,
-            @RequestParam String groupName) {
+            @RequestParam String groupName,
+            @RequestParam(required = false, defaultValue = "all") String metric) {
         try {
-            Map<String, Object> body = workloadService.loadGroupDetail(deptCode, startTime, endTime, groupName);
+            Map<String, Object> body = workloadService.loadGroupDetail(
+                    deptCode, startTime, endTime, groupName, metric);
             return ResponseEntity.ok(body);
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.badRequest().body(Map.of("success", false, "error", ex.getMessage()));
         } catch (Exception ex) {
-            log.error("group detail failed dept={} group={}", deptCode, groupName, ex);
+            log.error("group detail failed dept={} group={} metric={}", deptCode, groupName, metric, ex);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(Map.of("success", false, "error", "明细查询失败：" + ex.getMessage()));
         }
