@@ -264,29 +264,108 @@
     document.getElementById('end').value = now.getFullYear() + '-' + p(now.getMonth() + 1) + '-' + p(now.getDate());
   })();
 
-  // 宿主 postMessage：SmartCareReady / SmartCare
-  function extractDept(data) {
+  // ---- 宿主 postMessage：握手重试 + 多格式解析 ----
+  var deptGot = false;
+  var handshakeTimer = null;
+  var handshakeTried = 0;
+  var MAX_HANDSHAKE = 10;
+
+  function extractDept(raw) {
+    var data = raw;
+    if (typeof data === 'string') {
+      var t = data.trim();
+      if (!t) return '';
+      try { data = JSON.parse(t); } catch (_) { return ''; }
+    }
     if (!data || typeof data !== 'object') return '';
+
+    // 标准：{type:'SmartCare', patient:{deptCode|deptCode2}}
     if (data.type === 'SmartCare') {
       var pt = data.patient || {};
-      return String(pt.deptCode || pt.deptCode2 || '').trim();
+      var v = pt.deptCode || pt.deptCode2;
+      return v == null ? '' : String(v).trim();
     }
-    return '';
+    // 医院上下文
+    if (data.type === 'HOSPITAL_CONTEXT' || data.type === 'HOSPITAL_CONTEXT_CHANGED') {
+      var payload = data.payload || {};
+      var pv = payload.deptCode || payload.departmentCode || data.deptCode;
+      return pv == null ? '' : String(pv).trim();
+    }
+    // 兼容其它字段
+    var cand = data.deptCode ?? data.departmentCode ?? data.dept_code
+      ?? (data.data && (data.data.deptCode || data.data.departmentCode))
+      ?? (data.params && data.params.deptCode)
+      ?? (data.patient && (data.patient.deptCode || data.patient.deptCode2))
+      ?? (data.payload && (data.payload.deptCode || data.payload.departmentCode));
+    return cand == null ? '' : String(cand).trim();
   }
-  window.addEventListener('message', function (e) {
-    var d = extractDept(e.data);
-    if (d) {
-      document.getElementById('dept').value = d;
-      query();
+
+  function sendReady() {
+    if (window.parent === window) return;
+    // 与 overview/病区一致：优先真实宿主 Origin，失败退回 *
+    var target = '*';
+    try {
+      if (window.top && window.top !== window && window.top.location && window.top.location.origin
+          && window.top.location.origin !== 'null') {
+        target = window.top.location.origin;
+      }
+    } catch (_) { /* cross-origin */ }
+    try {
+      window.parent.postMessage({ type: 'SmartCareReady' }, target);
+      window.parent.postMessage({ type: 'SmartCareReady' }, '*');
+    } catch (_) {
+      window.parent.postMessage({ type: 'SmartCareReady' }, '*');
     }
-  });
+  }
+
+  function stopHandshake() {
+    if (handshakeTimer) {
+      clearInterval(handshakeTimer);
+      handshakeTimer = null;
+    }
+  }
+
+  function startHandshake() {
+    if (deptGot || window.parent === window) return;
+    stopHandshake();
+    handshakeTried = 0;
+    var tryOnce = function () {
+      handshakeTried++;
+      sendReady();
+      if (handshakeTried >= MAX_HANDSHAKE) stopHandshake();
+    };
+    tryOnce();
+    handshakeTimer = setInterval(tryOnce, 2000);
+  }
+
+  function onHostMessage(e) {
+    var d = extractDept(e.data);
+    if (!d) return;
+    deptGot = true;
+    stopHandshake();
+    document.getElementById('dept').value = d;
+    document.getElementById('periodMeta').textContent = '已接收宿主科室：' + d;
+    query();
+  }
+
+  window.addEventListener('message', onHostMessage);
+
+  // iframe 内：等待宿主；独立窗口：提示可手动输入
   if (window.parent !== window) {
-    window.parent.postMessage({ type: 'SmartCareReady' }, '*');
+    var st0 = document.getElementById('state');
+    if (st0 && !document.getElementById('dept').value) {
+      st0.hidden = false;
+      st0.className = 'state';
+      st0.innerHTML = '正在等待宿主下发科室上下文（SmartCare）…';
+    }
+    startHandshake();
   }
 
   // 支持 ?deptCode=xxx 直达
   var q = new URLSearchParams(location.search).get('deptCode');
   if (q) {
+    deptGot = true;
+    stopHandshake();
     document.getElementById('dept').value = q;
     query();
   }
