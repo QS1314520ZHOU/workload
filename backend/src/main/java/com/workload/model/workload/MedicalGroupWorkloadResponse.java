@@ -9,6 +9,8 @@ import java.util.List;
 public class MedicalGroupWorkloadResponse {
     private boolean success;
     private String deptCode;
+    /** 科室名称（department.name），查询失败时回退为编码 */
+    private String deptName;
     private String startTime;
     private String endTime;
     private String timezone = "Asia/Shanghai";

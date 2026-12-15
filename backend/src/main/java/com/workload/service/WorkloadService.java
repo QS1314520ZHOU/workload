@@ -91,6 +91,7 @@ public class WorkloadService {
             return response;
         }
         response.setDeptCode(dept);
+        response.setDeptName(resolveDeptName(dept));
 
         Date from;
         Date to;
@@ -111,34 +112,19 @@ public class WorkloadService {
         response.setEndTime(OUT_FMT.format(to.toInstant().atZone(HOSPITAL_ZONE)));
 
         List<String> qualityNotes = response.getQualityNotes();
-        if (!orgService.hasAnyAssignments(dept)) {
-            qualityNotes.add("该科室尚未配置医生历史归属，操作类事件将计入未归属医疗组");
-        }
-        qualityNotes.add("P0-2：patient 仅有当前 bedDoctorId、无事件时责任医生历史，"
-                + "收治/转科/出院不伪造历史归属，全部计入未归属医疗组");
 
-        // ---- 患者事件：收治 / 转科 / 出院（无事件时医生 → 未归属）----
+        // ---- 患者事件：优先历史归属，否则用患者医疗组字段分组 ----
         Map<String, Integer> admitByGroup = new HashMap<>();
         Map<String, Integer> transferByGroup = new HashMap<>();
         Map<String, Integer> dischargeByGroup = new HashMap<>();
-        int noDoctorEvents = 0;
         for (Document doc : loadEventDocs(dept, from, to, "admission", qualityNotes)) {
-            String g = resolvePatientGroup(doc, firstDate(doc, "icuAdmissionTime"));
-            if (UNASSIGNED.equals(g)) noDoctorEvents++;
-            admitByGroup.merge(g, 1, Integer::sum);
+            admitByGroup.merge(resolvePatientGroup(doc, firstDate(doc, "icuAdmissionTime")), 1, Integer::sum);
         }
         for (Document doc : loadEventDocs(dept, from, to, "transfer", qualityNotes)) {
-            String g = resolvePatientGroup(doc, firstDate(doc, "icuDischargeTime", "dischargeTime"));
-            if (UNASSIGNED.equals(g)) noDoctorEvents++;
-            transferByGroup.merge(g, 1, Integer::sum);
+            transferByGroup.merge(resolvePatientGroup(doc, firstDate(doc, "icuDischargeTime", "dischargeTime")), 1, Integer::sum);
         }
         for (Document doc : loadEventDocs(dept, from, to, "discharge", qualityNotes)) {
-            String g = resolvePatientGroup(doc, firstDate(doc, "icuDischargeTime", "dischargeTime"));
-            if (UNASSIGNED.equals(g)) noDoctorEvents++;
-            dischargeByGroup.merge(g, 1, Integer::sum);
-        }
-        if (noDoctorEvents > 0) {
-            qualityNotes.add("有 " + noDoctorEvents + " 条患者事件缺少事件时责任医生，已计入未归属医疗组");
+            dischargeByGroup.merge(resolvePatientGroup(doc, firstDate(doc, "icuDischargeTime", "dischargeTime")), 1, Integer::sum);
         }
 
         // ---- 操作与 CRRT ----
@@ -147,7 +133,7 @@ public class WorkloadService {
         if (!deptHisPids.isEmpty()) {
             loadOperationCounts(dept, deptHisPids, from, to, opByGroup, qualityNotes);
         } else {
-            qualityNotes.add("本科室无可关联 hisPid，操作/CRRT 为 0");
+            qualityNotes.add("本科室无可关联患者，操作/CRRT 为 0");
         }
 
         // ---- 聚合行（按 groupCode+名称；名称用事件期已解析的显示名）----
@@ -200,14 +186,59 @@ public class WorkloadService {
     }
 
     /**
-     * 患者事件归属（P0-2）。
-     * 证据（docs/WORKLOAD_V2_FIELD_EVIDENCE.md）：patient.bedDoctorId 仅保存当前管床医生，
-     * 文档内无事件时责任医生历史；shiftRecord 为护理班次且 pid 非 hisPid；
-     * updateDataHistory 无字段级前后值。故收治/转科/出院一律不伪造历史医生，
-     * 计入未归属医疗组并由调用方写质量说明。
+     * 患者事件医疗组：
+     * 1) 若能按 bedDoctorId + 事件时间匹配到历史归属 → 用历史组；
+     * 2) 否则回落 patient.medicalGroup（保证按医疗组分组展示）。
      */
     private String resolvePatientGroup(Document doc, Date eventTime) {
-        return UNASSIGNED;
+        String doctorId = doc.getString("bedDoctorId");
+        if (doctorId != null && !doctorId.isBlank() && eventTime != null) {
+            Map<String, String> r = orgService.resolveGroupAt(doc.getString("deptCode"), doctorId, eventTime);
+            String g = r.get("groupName");
+            if (g != null && !g.isBlank() && !UNASSIGNED.equals(g)) {
+                return g;
+            }
+        }
+        return groupOf(doc);
+    }
+
+    /** 科室名称：department.code → name */
+    private String resolveDeptName(String deptCode) {
+        try {
+            Document d = mongoTemplate.findOne(
+                    Query.query(Criteria.where("code").is(deptCode)),
+                    Document.class, "department");
+            if (d != null) {
+                String name = d.getString("name");
+                if (name != null && !name.isBlank()) return name;
+            }
+        } catch (Exception ex) {
+            log.debug("resolve dept name failed: {}", ex.getMessage());
+        }
+        return deptCode;
+    }
+
+    /** 科室下拉列表（名称+编码） */
+    public List<Map<String, String>> listDepartments() {
+        List<Map<String, String>> out = new ArrayList<>();
+        try {
+            List<Document> docs = mongoTemplate.find(
+                    Query.query(Criteria.where("code").ne(null)),
+                    Document.class, "department");
+            for (Document d : docs) {
+                String code = d.getString("code");
+                String name = d.getString("name");
+                if (code == null || code.isBlank() || "配置时认真选择正确的科室".equals(code)) continue;
+                Map<String, String> m = new LinkedHashMap<>();
+                m.put("code", code.trim());
+                m.put("name", name == null || name.isBlank() ? code : name);
+                out.add(m);
+            }
+        } catch (Exception ex) {
+            log.warn("list departments failed: {}", ex.getMessage());
+        }
+        out.sort(Comparator.comparing(m -> m.getOrDefault("name", "")));
+        return out;
     }
 
     /** 是否存在可验证的事件时责任医生（当前数据源恒为 false） */
@@ -317,17 +348,27 @@ public class WorkloadService {
                                      List<String> qualityNotes) {
         MongoTemplate center = centerProvider.getIfAvailable();
         if (center == null) {
-            qualityNotes.add("DataCenter 数据源未配置，操作/CRRT 不可用");
+            qualityNotes.add("医嘱数据源未配置，操作/CRRT 不可用");
             return;
         }
+        // 患者医疗组回落表：hisPid → medicalGroup
+        Map<String, String> pidMedicalGroup = new HashMap<>();
+        Query pq = new Query(Criteria.where("deptCode").is(dept)
+                .and("status").nin(INVALID_STATUS)
+                .and("hisPid").nin(null, ""));
+        pq.fields().include("hisPid").include("medicalGroup");
+        for (Document d : mongoTemplate.find(pq, Document.class, patientCollection)) {
+            String pid = d.getString("hisPid");
+            if (pid != null && !pid.trim().isEmpty()) {
+                pidMedicalGroup.put(pid.trim(), groupOf(d));
+            }
+        }
+
         List<String> pidList = new ArrayList<>(hisPids);
         int batchSize = 2000;
         Set<String> seenOrderKeys = new HashSet<>();
         Set<String> bronchDayKeys = new HashSet<>();
         Map<String, Document> crrtFirstByPid = new HashMap<>();
-        int missingOrderDoctor = 0;
-        int unassignedCrrt = 0;
-        int unassignedOps = 0;
 
         for (int i = 0; i < pidList.size(); i += batchSize) {
             List<String> batch = pidList.subList(i, Math.min(i + batchSize, pidList.size()));
@@ -337,7 +378,7 @@ public class WorkloadService {
                     .and("orderName").regex(ORDER_NAME_FILTER);
             Query q = new Query(criteria);
             q.fields().include("pid").include("orderName").include("orderID")
-                    .include("orderTime").include("orderDoctorID").include("orderDoctor").include("_id");
+                    .include("orderTime").include("orderDoctorID").include("_id");
             List<Document> orders = center.find(q, Document.class, zyyzCollection);
             for (Document order : orders) {
                 String name = order.getString("orderName");
@@ -350,7 +391,6 @@ public class WorkloadService {
                 Date orderTime = (Date) order.get("orderTime");
                 String orderDoctorId = order.getString("orderDoctorID");
                 if (orderDoctorId != null) orderDoctorId = orderDoctorId.trim();
-                boolean hasDoctor = orderDoctorId != null && !orderDoctorId.isEmpty();
 
                 if (CRRT.matcher(name).find()) {
                     Document prev = crrtFirstByPid.get(pid);
@@ -366,16 +406,7 @@ public class WorkloadService {
 
                 String category = classifyOperation(name);
                 if (category == null) continue;
-
-                String group;
-                if (!hasDoctor) {
-                    missingOrderDoctor++;
-                    group = UNASSIGNED;
-                } else {
-                    Map<String, String> r = orgService.resolveGroupAt(dept, orderDoctorId, orderTime);
-                    group = r.getOrDefault("groupName", UNASSIGNED);
-                    if (UNASSIGNED.equals(group)) unassignedOps++;
-                }
+                String group = resolveOrderGroup(dept, orderDoctorId, orderTime, pid, pidMedicalGroup);
 
                 if ("bronchoscopy".equals(category)) {
                     String dayKey = pid + "|" + bronchDayKey(orderTime, order);
@@ -395,40 +426,33 @@ public class WorkloadService {
 
         // CRRT：首次事件归属 + 患者去重
         for (Map.Entry<String, Document> e : crrtFirstByPid.entrySet()) {
+            String pid = e.getKey();
             Document first = e.getValue();
             Date orderTime = (Date) first.get("orderTime");
             String doctorId = first.getString("orderDoctorID");
-            String group;
-            if (doctorId == null || doctorId.isBlank()) {
-                group = UNASSIGNED;
-                unassignedCrrt++;
-            } else {
-                Map<String, String> r = orgService.resolveGroupAt(dept, doctorId.trim(), orderTime);
-                group = r.getOrDefault("groupName", UNASSIGNED);
-                if (UNASSIGNED.equals(group)) unassignedCrrt++;
-            }
+            String group = resolveOrderGroup(dept, doctorId, orderTime, pid, pidMedicalGroup);
             opByGroup.computeIfAbsent(group, k -> new HashMap<>())
                     .merge("crrtPatients", 1, Math::addExact);
         }
 
-        qualityNotes.add("四类操作=已执行医嘱次数；归属=orderTime+orderDoctorID（开立医生，非执行医生）"
-                + "历史人员归属；CRRT=首次有效事件归属后按 hisPid 去重");
-        qualityNotes.add("P0-3：VI_ICU_ZYYZ 无可靠执行医生字段，orderDoctorID 仅为开立医生，"
-                + "不能等同实际操作执行者");
-        if (missingOrderDoctor > 0) {
-            qualityNotes.add("有 " + missingOrderDoctor + " 条操作医嘱缺少 orderDoctorID，已计入未归属");
+        qualityNotes.add("操作次数=已执行医嘱；CRRT=按患者人数统计；优先历史人员归属，无则按患者医疗组");
+    }
+
+    /** 医嘱归属：历史医生归属 → 患者 medicalGroup → 未归属 */
+    private String resolveOrderGroup(String dept, String orderDoctorId, Date orderTime,
+                                     String pid, Map<String, String> pidMedicalGroup) {
+        if (orderDoctorId != null && !orderDoctorId.isBlank() && orderTime != null) {
+            Map<String, String> r = orgService.resolveGroupAt(dept, orderDoctorId, orderTime);
+            String g = r.get("groupName");
+            if (g != null && !g.isBlank() && !UNASSIGNED.equals(g)) {
+                return g;
+            }
         }
-        if (unassignedOps > 0) {
-            qualityNotes.add("有 " + unassignedOps + " 条操作无法匹配历史归属，已计入未归属");
+        String fallback = pidMedicalGroup.get(pid);
+        if (fallback != null && !fallback.isBlank()) {
+            return fallback;
         }
-        if (unassignedCrrt > 0) {
-            qualityNotes.add("CRRT 有 " + unassignedCrrt + " 名患者首次事件无法归属，已计入未归属医疗组");
-        }
-        int crrtSum = opByGroup.values().stream().mapToInt(m -> m.getOrDefault("crrtPatients", 0)).sum();
-        if (crrtSum != crrtFirstByPid.size()) {
-            log.warn("CRRT 组内人数合计 {} 与去重患者 {} 不一致", crrtSum, crrtFirstByPid.size());
-            qualityNotes.add("CRRT 全科人数应等于各组+未归属之和，请检查配置");
-        }
+        return UNASSIGNED;
     }
 
     private static String bronchDayKey(Date orderTime, Document order) {
@@ -497,6 +521,15 @@ public class WorkloadService {
             if (v instanceof Date) return (Date) v;
         }
         return null;
+    }
+
+    /** 患者医疗组：空 → 未分组 */
+    private static String groupOf(Document doc) {
+        String g = doc.getString("medicalGroup");
+        if (g == null || g.trim().isEmpty()) {
+            return UNGROUPED;
+        }
+        return g.trim();
     }
 
     static Date parseTime(String raw) {

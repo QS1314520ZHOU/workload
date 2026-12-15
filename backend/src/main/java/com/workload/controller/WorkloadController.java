@@ -49,4 +49,16 @@ public class WorkloadController {
                     .body(Map.of("success", false, "error", "工作量统计失败：" + ex.getMessage()));
         }
     }
+
+    /** 科室下拉：名称 + 编码 */
+    @GetMapping("/departments")
+    public ResponseEntity<?> departments() {
+        try {
+            return ResponseEntity.ok(Map.of("items", workloadService.listDepartments()));
+        } catch (Exception ex) {
+            log.error("list departments failed", ex);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("error", "获取科室列表失败"));
+        }
+    }
 }

@@ -8,16 +8,18 @@
     :root { --blue: #5392FF; }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif; background: #f4f6f9; color: #0f172a; }
-    header { background: var(--blue); color: #fff; padding: 12px 20px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    header { background: var(--blue); color: #fff; padding: 12px 20px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
     header h1 { margin: 0; font-size: 18px; font-weight: 700; }
-    header .meta { opacity: .9; font-size: 13px; }
+    header .dept-name { font-size: 15px; font-weight: 600; background: rgba(255,255,255,.18); padding: 4px 12px; border-radius: 999px; }
     main { max-width: 1200px; margin: 16px auto; padding: 0 16px 32px; }
-    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; }
     .toolbar label { font-size: 13px; color: #475569; display: flex; align-items: center; gap: 6px; }
-    .toolbar input, .toolbar select { height: 34px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 8px; font-size: 14px; }
+    .toolbar select, .toolbar input { height: 34px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 8px; font-size: 14px; min-width: 0; }
+    .toolbar #dept { min-width: 160px; }
     .toolbar button { height: 34px; padding: 0 14px; border: 0; border-radius: 6px; background: var(--blue); color: #fff; font-weight: 600; cursor: pointer; }
     .toolbar button:disabled { opacity: .5; cursor: not-allowed; }
     .toolbar .secondary { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
+    .range { color: #64748b; font-size: 12px; }
     .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 14px; }
     .card { background: #fff; border: 1px solid #e2e8f0; border-top: 3px solid var(--blue); border-radius: 8px; padding: 12px; }
     .card .lab { font-size: 12px; color: #64748b; }
@@ -31,22 +33,24 @@
     tr.total td { background: #eef4ff; font-weight: 700; color: #1d4ed8; border-top: 2px solid var(--blue); }
     .state { background: #fff; border: 1px dashed #cbd5e1; border-radius: 10px; padding: 28px; text-align: center; color: #64748b; }
     .state.err { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
-    .notes { margin-top: 10px; font-size: 12px; color: #64748b; line-height: 1.6; }
-    .notes .warn { color: #b45309; }
-    .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: r .7s linear infinite; vertical-align: -2px; margin-right: 6px; }
+    details.more { margin-top: 10px; font-size: 12px; color: #94a3b8; }
+    details.more summary { cursor: pointer; color: #64748b; }
+    details.more p { margin: 6px 0 0; line-height: 1.5; }
+    .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(83,146,255,.3); border-top-color: var(--blue); border-radius: 50%; animation: r .7s linear infinite; vertical-align: -2px; margin-right: 6px; }
     @keyframes r { to { transform: rotate(360deg); } }
-    a { color: var(--blue); }
   </style>
 </head>
 <body>
 <header>
   <h1>医疗组工作量统计</h1>
-  <span class="meta">独立服务 · Asia/Shanghai · 左闭右开</span>
+  <span class="dept-name" id="deptTitle">未选择科室</span>
 </header>
 <main>
   <div class="toolbar">
-    <label>科室编码
-      <input id="dept" placeholder="如 3439" value="" style="width:100px" />
+    <label>科室
+      <select id="dept">
+        <option value="">加载中…</option>
+      </select>
     </label>
     <label>周期
       <select id="period">
@@ -63,10 +67,10 @@
     </label>
     <button id="btnQuery" type="button">查询</button>
     <button id="btnRefresh" type="button" class="secondary">刷新</button>
-    <span class="meta" id="periodMeta" style="color:#64748b;font-size:12px"></span>
+    <span class="range" id="rangeLabel"></span>
   </div>
 
-  <div id="state" class="state">输入科室编码后点击查询。宿主 iframe 打开时若带 SmartCare 消息会自动填入 deptCode。</div>
+  <div id="state" class="state">请选择科室和时间范围后点击查询</div>
 
   <div id="result" hidden>
     <div class="cards" id="cards"></div>
@@ -82,26 +86,24 @@
             <th data-k="intubationCount">气管插管</th>
             <th data-k="bronchoscopyCount">纤支镜</th>
             <th data-k="tracheotomyCount">气管切开</th>
-            <th data-k="crrtPatientCount" title="患者人数，非医嘱条数">CRRT患者</th>
+            <th data-k="crrtPatientCount">CRRT患者</th>
           </tr>
         </thead>
         <tbody id="tbody"></tbody>
       </table>
     </div>
-    <div class="notes" id="notes"></div>
+    <details class="more" id="moreBox" hidden>
+      <summary>统计说明</summary>
+      <div id="notes"></div>
+    </details>
   </div>
-
-  <p class="notes" style="margin-top:20px">
-    接口：<code>GET /api/workload/medical-groups?deptCode=&amp;startTime=&amp;endTime=</code>
-    · 管理配置见 <a href="/overview.html">组别/轮换（若部署）</a>
-    · 宿主嵌入：postMessage <code>SmartCareReady</code> / <code>SmartCare</code>
-  </p>
 </main>
 <script>
 (function () {
   var sortKey = '';
   var sortDir = 1;
   var lastData = null;
+  var deptName = '';
 
   function pad(n) { return String(n).padStart(2, '0'); }
   function fmt(d) {
@@ -140,10 +142,45 @@
     el.className = 'state' + (isErr ? ' err' : '');
     el.innerHTML = html;
   }
+  function n(v) { return v == null ? 0 : v; }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function setDeptTitle(name, code) {
+    deptName = name || code || '';
+    document.getElementById('deptTitle').textContent = deptName || '未选择科室';
+  }
+
+  function loadDepartments(selectedCode) {
+    return fetch('/api/workload/departments')
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        var sel = document.getElementById('dept');
+        var items = j.items || [];
+        if (!items.length) {
+          sel.innerHTML = '<option value="">暂无科室</option>';
+          return;
+        }
+        sel.innerHTML = items.map(function (d) {
+          return '<option value="' + esc(d.code) + '">' + esc(d.name) + '</option>';
+        }).join('');
+        if (selectedCode) sel.value = selectedCode;
+        var opt = sel.options[sel.selectedIndex];
+        setDeptTitle(opt ? opt.textContent : '', sel.value);
+      })
+      .catch(function () {
+        document.getElementById('dept').innerHTML = '<option value="">科室列表加载失败</option>';
+      });
+  }
 
   function render(data) {
     lastData = data;
     document.getElementById('result').hidden = false;
+    setDeptTitle(data.deptName, data.deptCode);
+    document.getElementById('rangeLabel').textContent =
+      (data.startTime || '') + ' ~ ' + (data.endTime || '');
+
     var s = data.summary || {};
     var cards = [
       ['收治总人数', s.admissionCount],
@@ -156,7 +193,7 @@
       ['CRRT患者', s.crrtPatientCount]
     ];
     document.getElementById('cards').innerHTML = cards.map(function (c) {
-      return '<div class="card"><div class="lab">' + c[0] + '</div><div class="val">' + (c[1] || 0) + '</div></div>';
+      return '<div class="card"><div class="lab">' + c[0] + '</div><div class="val">' + n(c[1]) + '</div></div>';
     }).join('');
 
     var rows = (data.groups || []).slice();
@@ -184,32 +221,27 @@
         '<td>' + n(c.crrtPatientCount) + '</td></tr>';
     }
     var html = rows.map(function (r) { return tr(r.groupName, r.counts || {}); }).join('');
-    html += tr('全科室合计', s, 'total');
     if (!rows.length) {
-      html = '<tr><td colspan="9" style="text-align:center;color:#94a3b8;padding:24px">当前周期暂无数据</td></tr>' +
-        tr('全科室合计', s, 'total');
+      html = '<tr><td colspan="9" style="text-align:center;color:#94a3b8;padding:24px">当前周期暂无数据</td></tr>';
     }
+    html += tr('全科室合计', s, 'total');
     document.getElementById('tbody').innerHTML = html;
 
+    // 说明收进折叠区，不占主界面
     var notes = [];
-    (data.qualityNotes || []).forEach(function (x) { notes.push(esc(x)); });
-    (data.pendingNotes || []).forEach(function (x) { notes.push('<span class="warn">' + esc(x) + '</span>'); });
-    notes.push('时间：' + esc(data.startTime || '') + ' ~ ' + esc(data.endTime || '') +
-      ' · 口径：' + esc(data.operationMetric || '') + ' · ' + esc(data.timezone || ''));
-    document.getElementById('notes').innerHTML = notes.join('<br>');
-    document.getElementById('periodMeta').textContent =
-      (data.deptCode || '') + ' · ' + data.startTime + ' ~ ' + data.endTime;
-  }
-
-  function n(v) { return v == null ? 0 : v; }
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    (data.qualityNotes || []).forEach(function (x) { notes.push('<p>' + esc(x) + '</p>'); });
+    if (notes.length) {
+      document.getElementById('moreBox').hidden = false;
+      document.getElementById('notes').innerHTML = notes.join('');
+    } else {
+      document.getElementById('moreBox').hidden = true;
+    }
   }
 
   function query() {
     var dept = (document.getElementById('dept').value || '').trim();
     if (!dept) {
-      show(document.getElementById('state'), '请输入科室编码', true);
+      show(document.getElementById('state'), '请选择科室', true);
       document.getElementById('result').hidden = true;
       return;
     }
@@ -247,6 +279,11 @@
     document.getElementById('rangeBox').hidden = this.value !== 'custom';
     if (this.value !== 'custom') query();
   });
+  document.getElementById('dept').addEventListener('change', function () {
+    var opt = this.options[this.selectedIndex];
+    setDeptTitle(opt ? opt.textContent : '', this.value);
+    if (this.value) query();
+  });
   document.querySelectorAll('th[data-k]').forEach(function (th) {
     th.addEventListener('click', function () {
       var k = th.getAttribute('data-k');
@@ -256,7 +293,6 @@
     });
   });
 
-  // 默认本月日期
   (function initDates() {
     var now = new Date();
     var p = function (x) { return String(x).padStart(2, '0'); };
@@ -264,78 +300,40 @@
     document.getElementById('end').value = now.getFullYear() + '-' + p(now.getMonth() + 1) + '-' + p(now.getDate());
   })();
 
-  // ---- 宿主 postMessage：握手重试 + 多格式解析 ----
+  // ---- 宿主 postMessage ----
   var deptGot = false;
   var handshakeTimer = null;
   var handshakeTried = 0;
-  var MAX_HANDSHAKE = 10;
 
   function extractDept(raw) {
     var data = raw;
     if (typeof data === 'string') {
-      var t = data.trim();
-      if (!t) return '';
-      try { data = JSON.parse(t); } catch (_) { return ''; }
+      try { data = JSON.parse(data); } catch (_) { return ''; }
     }
     if (!data || typeof data !== 'object') return '';
-
-    // 标准：{type:'SmartCare', patient:{deptCode|deptCode2}}
     if (data.type === 'SmartCare') {
       var pt = data.patient || {};
       var v = pt.deptCode || pt.deptCode2;
       return v == null ? '' : String(v).trim();
     }
-    // 医院上下文
     if (data.type === 'HOSPITAL_CONTEXT' || data.type === 'HOSPITAL_CONTEXT_CHANGED') {
       var payload = data.payload || {};
       var pv = payload.deptCode || payload.departmentCode || data.deptCode;
       return pv == null ? '' : String(pv).trim();
     }
-    // 兼容其它字段
-    var cand = data.deptCode ?? data.departmentCode ?? data.dept_code
-      ?? (data.data && (data.data.deptCode || data.data.departmentCode))
-      ?? (data.params && data.params.deptCode)
+    var cand = data.deptCode ?? data.departmentCode
       ?? (data.patient && (data.patient.deptCode || data.patient.deptCode2))
-      ?? (data.payload && (data.payload.deptCode || data.payload.departmentCode));
+      ?? (data.payload && data.payload.deptCode);
     return cand == null ? '' : String(cand).trim();
   }
 
   function sendReady() {
     if (window.parent === window) return;
-    // 与 overview/病区一致：优先真实宿主 Origin，失败退回 *
-    var target = '*';
-    try {
-      if (window.top && window.top !== window && window.top.location && window.top.location.origin
-          && window.top.location.origin !== 'null') {
-        target = window.top.location.origin;
-      }
-    } catch (_) { /* cross-origin */ }
-    try {
-      window.parent.postMessage({ type: 'SmartCareReady' }, target);
-      window.parent.postMessage({ type: 'SmartCareReady' }, '*');
-    } catch (_) {
-      window.parent.postMessage({ type: 'SmartCareReady' }, '*');
-    }
+    try { window.parent.postMessage({ type: 'SmartCareReady' }, '*'); } catch (_) {}
   }
 
   function stopHandshake() {
-    if (handshakeTimer) {
-      clearInterval(handshakeTimer);
-      handshakeTimer = null;
-    }
-  }
-
-  function startHandshake() {
-    if (deptGot || window.parent === window) return;
-    stopHandshake();
-    handshakeTried = 0;
-    var tryOnce = function () {
-      handshakeTried++;
-      sendReady();
-      if (handshakeTried >= MAX_HANDSHAKE) stopHandshake();
-    };
-    tryOnce();
-    handshakeTimer = setInterval(tryOnce, 2000);
+    if (handshakeTimer) { clearInterval(handshakeTimer); handshakeTimer = null; }
   }
 
   function onHostMessage(e) {
@@ -343,32 +341,55 @@
     if (!d) return;
     deptGot = true;
     stopHandshake();
-    document.getElementById('dept').value = d;
-    document.getElementById('periodMeta').textContent = '已接收宿主科室：' + d;
+    var sel = document.getElementById('dept');
+    // 若列表已有该编码则选中，否则临时插入
+    var exists = false;
+    for (var i = 0; i < sel.options.length; i++) {
+      if (sel.options[i].value === d) { sel.selectedIndex = i; exists = true; break; }
+    }
+    if (!exists) {
+      var opt = document.createElement('option');
+      opt.value = d;
+      opt.textContent = d;
+      sel.appendChild(opt);
+      sel.value = d;
+    }
+    setDeptTitle(sel.options[sel.selectedIndex].textContent, d);
     query();
   }
-
   window.addEventListener('message', onHostMessage);
 
-  // iframe 内：等待宿主；独立窗口：提示可手动输入
-  if (window.parent !== window) {
-    var st0 = document.getElementById('state');
-    if (st0 && !document.getElementById('dept').value) {
-      st0.hidden = false;
-      st0.className = 'state';
-      st0.innerHTML = '正在等待宿主下发科室上下文（SmartCare）…';
+  loadDepartments().then(function () {
+    var q = new URLSearchParams(location.search).get('deptCode');
+    if (q) {
+      var sel = document.getElementById('dept');
+      sel.value = q;
+      var found = false;
+      for (var i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].value === q) { sel.selectedIndex = i; found = true; break; }
+      }
+      if (!found) {
+        var opt = document.createElement('option');
+        opt.value = q; opt.textContent = q;
+        sel.appendChild(opt); sel.value = q;
+      }
+      setDeptTitle(sel.options[sel.selectedIndex].textContent, q);
+      query();
+      return;
     }
-    startHandshake();
-  }
-
-  // 支持 ?deptCode=xxx 直达
-  var q = new URLSearchParams(location.search).get('deptCode');
-  if (q) {
-    deptGot = true;
-    stopHandshake();
-    document.getElementById('dept').value = q;
-    query();
-  }
+    if (window.parent !== window) {
+      var tries = 0;
+      sendReady();
+      handshakeTimer = setInterval(function () {
+        tries++;
+        sendReady();
+        if (tries >= 10 || deptGot) stopHandshake();
+      }, 2000);
+    } else if (sel.options.length) {
+      sel.selectedIndex = 0;
+      setDeptTitle(sel.options[0].textContent, sel.value);
+    }
+  });
 })();
 </script>
 </body>
