@@ -5,33 +5,292 @@
   <title>医疗组工作量统计</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <style>
-    body { font-family: system-ui, "Segoe UI", "Noto Sans SC", sans-serif; margin: 0; background: #f4f6f9; color: #0f172a; }
-    header { background: #5392FF; color: #fff; padding: 14px 24px; font-weight: 700; font-size: 18px; }
-    main { max-width: 960px; margin: 32px auto; padding: 0 16px; }
-    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 20px 24px; margin-bottom: 16px; }
-    a { color: #5392FF; font-weight: 600; }
-    code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; }
-    ul { line-height: 1.8; }
+    :root { --blue: #5392FF; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif; background: #f4f6f9; color: #0f172a; }
+    header { background: var(--blue); color: #fff; padding: 12px 20px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    header h1 { margin: 0; font-size: 18px; font-weight: 700; }
+    header .meta { opacity: .9; font-size: 13px; }
+    main { max-width: 1200px; margin: 16px auto; padding: 0 16px 32px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; }
+    .toolbar label { font-size: 13px; color: #475569; display: flex; align-items: center; gap: 6px; }
+    .toolbar input, .toolbar select { height: 34px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 8px; font-size: 14px; }
+    .toolbar button { height: 34px; padding: 0 14px; border: 0; border-radius: 6px; background: var(--blue); color: #fff; font-weight: 600; cursor: pointer; }
+    .toolbar button:disabled { opacity: .5; cursor: not-allowed; }
+    .toolbar .secondary { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-top: 3px solid var(--blue); border-radius: 8px; padding: 12px; }
+    .card .lab { font-size: 12px; color: #64748b; }
+    .card .val { font-size: 26px; font-weight: 700; margin-top: 4px; }
+    .table-wrap { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: auto; }
+    table { width: 100%; border-collapse: collapse; min-width: 900px; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid #eef2f7; text-align: right; font-variant-numeric: tabular-nums; }
+    th { background: #f8fafc; color: #475569; font-size: 13px; position: sticky; top: 0; cursor: pointer; user-select: none; }
+    th:first-child, td:first-child { text-align: left; }
+    tr:hover td { background: #f8fafc; }
+    tr.total td { background: #eef4ff; font-weight: 700; color: #1d4ed8; border-top: 2px solid var(--blue); }
+    .state { background: #fff; border: 1px dashed #cbd5e1; border-radius: 10px; padding: 28px; text-align: center; color: #64748b; }
+    .state.err { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
+    .notes { margin-top: 10px; font-size: 12px; color: #64748b; line-height: 1.6; }
+    .notes .warn { color: #b45309; }
+    .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: r .7s linear infinite; vertical-align: -2px; margin-right: 6px; }
+    @keyframes r { to { transform: rotate(360deg); } }
+    a { color: var(--blue); }
   </style>
 </head>
 <body>
-  <header>医疗组工作量统计服务（独立）</header>
-  <main>
-    <div class="card">
-      <h2 style="margin-top:0">接口</h2>
-      <ul>
-        <li><code>GET /api/workload/medical-groups</code> — 工作量查询</li>
-        <li><code>GET/POST /api/medical-groups</code> — 医疗组档案</li>
-        <li><code>/api/medical-group-assignments/*</code> — 人员归属 / 轮换 / 恢复</li>
-        <li><code>/api/group-mappings/*</code> — 显示名映射</li>
-      </ul>
+<header>
+  <h1>医疗组工作量统计</h1>
+  <span class="meta">独立服务 · Asia/Shanghai · 左闭右开</span>
+</header>
+<main>
+  <div class="toolbar">
+    <label>科室编码
+      <input id="dept" placeholder="如 3439" value="" style="width:100px" />
+    </label>
+    <label>周期
+      <select id="period">
+        <option value="today">今日</option>
+        <option value="week">本周</option>
+        <option value="month" selected>本月</option>
+        <option value="custom">自定义</option>
+      </select>
+    </label>
+    <label id="rangeBox" hidden>起
+      <input type="date" id="start" />
+      止
+      <input type="date" id="end" />
+    </label>
+    <button id="btnQuery" type="button">查询</button>
+    <button id="btnRefresh" type="button" class="secondary">刷新</button>
+    <span class="meta" id="periodMeta" style="color:#64748b;font-size:12px"></span>
+  </div>
+
+  <div id="state" class="state">输入科室编码后点击查询。宿主 iframe 打开时若带 SmartCare 消息会自动填入 deptCode。</div>
+
+  <div id="result" hidden>
+    <div class="cards" id="cards"></div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th data-k="groupName">医疗组</th>
+            <th data-k="admissionCount">收治人数</th>
+            <th data-k="transferCount">转科人数</th>
+            <th data-k="dischargeCount">出院人数</th>
+            <th data-k="deepVenousPunctureCount">深静脉穿刺</th>
+            <th data-k="intubationCount">气管插管</th>
+            <th data-k="bronchoscopyCount">纤支镜</th>
+            <th data-k="tracheotomyCount">气管切开</th>
+            <th data-k="crrtPatientCount" title="患者人数，非医嘱条数">CRRT患者</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
     </div>
-    <div class="card">
-      <h2 style="margin-top:0">管理界面</h2>
-      <p>Angular 构建产物部署后访问根路径，或开发时：</p>
-      <p><code>cd frontend && npm start</code> → 工作量页面</p>
-      <p>宿主 iframe 可加载带 postMessage 的工作量页（SmartCareReady / SmartCare）。</p>
-    </div>
-  </main>
+    <div class="notes" id="notes"></div>
+  </div>
+
+  <p class="notes" style="margin-top:20px">
+    接口：<code>GET /api/workload/medical-groups?deptCode=&amp;startTime=&amp;endTime=</code>
+    · 管理配置见 <a href="/overview.html">组别/轮换（若部署）</a>
+    · 宿主嵌入：postMessage <code>SmartCareReady</code> / <code>SmartCare</code>
+  </p>
+</main>
+<script>
+(function () {
+  var sortKey = '';
+  var sortDir = 1;
+  var lastData = null;
+
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function fmt(d) {
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+      ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+  function resolveRange() {
+    var p = document.getElementById('period').value;
+    var now = new Date();
+    var sod = function (d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); };
+    if (p === 'today') {
+      var s = sod(now);
+      return [fmt(s), fmt(new Date(s.getTime() + 86400000))];
+    }
+    if (p === 'week') {
+      var day = now.getDay() === 0 ? 7 : now.getDay();
+      var ws = new Date(sod(now).getTime() - (day - 1) * 86400000);
+      return [fmt(ws), fmt(new Date(ws.getTime() + 7 * 86400000))];
+    }
+    if (p === 'month') {
+      var ms = new Date(now.getFullYear(), now.getMonth(), 1);
+      var me = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+      return [fmt(ms), fmt(me)];
+    }
+    var a = document.getElementById('start').value;
+    var b = document.getElementById('end').value;
+    if (!a || !b) return null;
+    var s2 = new Date(a + 'T00:00:00');
+    var e2 = new Date(b + 'T00:00:00');
+    if (!(e2 > s2)) return null;
+    return [fmt(s2), fmt(new Date(e2.getTime() + 86400000))];
+  }
+
+  function show(el, html, isErr) {
+    el.hidden = false;
+    el.className = 'state' + (isErr ? ' err' : '');
+    el.innerHTML = html;
+  }
+
+  function render(data) {
+    lastData = data;
+    document.getElementById('result').hidden = false;
+    var s = data.summary || {};
+    var cards = [
+      ['收治总人数', s.admissionCount],
+      ['转科总人数', s.transferCount],
+      ['出院总人数', s.dischargeCount],
+      ['深静脉穿刺', s.deepVenousPunctureCount],
+      ['气管插管', s.intubationCount],
+      ['纤支镜', s.bronchoscopyCount],
+      ['气管切开', s.tracheotomyCount],
+      ['CRRT患者', s.crrtPatientCount]
+    ];
+    document.getElementById('cards').innerHTML = cards.map(function (c) {
+      return '<div class="card"><div class="lab">' + c[0] + '</div><div class="val">' + (c[1] || 0) + '</div></div>';
+    }).join('');
+
+    var rows = (data.groups || []).slice();
+    if (sortKey) {
+      rows.sort(function (a, b) {
+        if (sortKey === 'groupName') {
+          return String(a.groupName || '').localeCompare(String(b.groupName || ''), 'zh') * sortDir;
+        }
+        var av = (a.counts && a.counts[sortKey]) || 0;
+        var bv = (b.counts && b.counts[sortKey]) || 0;
+        return (av - bv) * sortDir;
+      });
+    }
+
+    function tr(name, c, cls) {
+      return '<tr class="' + (cls || '') + '">' +
+        '<td>' + esc(name) + '</td>' +
+        '<td>' + n(c.admissionCount) + '</td>' +
+        '<td>' + n(c.transferCount) + '</td>' +
+        '<td>' + n(c.dischargeCount) + '</td>' +
+        '<td>' + n(c.deepVenousPunctureCount) + '</td>' +
+        '<td>' + n(c.intubationCount) + '</td>' +
+        '<td>' + n(c.bronchoscopyCount) + '</td>' +
+        '<td>' + n(c.tracheotomyCount) + '</td>' +
+        '<td>' + n(c.crrtPatientCount) + '</td></tr>';
+    }
+    var html = rows.map(function (r) { return tr(r.groupName, r.counts || {}); }).join('');
+    html += tr('全科室合计', s, 'total');
+    if (!rows.length) {
+      html = '<tr><td colspan="9" style="text-align:center;color:#94a3b8;padding:24px">当前周期暂无数据</td></tr>' +
+        tr('全科室合计', s, 'total');
+    }
+    document.getElementById('tbody').innerHTML = html;
+
+    var notes = [];
+    (data.qualityNotes || []).forEach(function (x) { notes.push(esc(x)); });
+    (data.pendingNotes || []).forEach(function (x) { notes.push('<span class="warn">' + esc(x) + '</span>'); });
+    notes.push('时间：' + esc(data.startTime || '') + ' ~ ' + esc(data.endTime || '') +
+      ' · 口径：' + esc(data.operationMetric || '') + ' · ' + esc(data.timezone || ''));
+    document.getElementById('notes').innerHTML = notes.join('<br>');
+    document.getElementById('periodMeta').textContent =
+      (data.deptCode || '') + ' · ' + data.startTime + ' ~ ' + data.endTime;
+  }
+
+  function n(v) { return v == null ? 0 : v; }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function query() {
+    var dept = (document.getElementById('dept').value || '').trim();
+    if (!dept) {
+      show(document.getElementById('state'), '请输入科室编码', true);
+      document.getElementById('result').hidden = true;
+      return;
+    }
+    var range = resolveRange();
+    if (!range) {
+      show(document.getElementById('state'), '请选择完整的自定义时间范围', true);
+      return;
+    }
+    var st = document.getElementById('state');
+    st.hidden = false;
+    st.className = 'state';
+    st.innerHTML = '<span class="spin"></span>正在查询…';
+    document.getElementById('result').hidden = true;
+
+    var url = '/api/workload/medical-groups?deptCode=' + encodeURIComponent(dept) +
+      '&startTime=' + encodeURIComponent(range[0]) +
+      '&endTime=' + encodeURIComponent(range[1]);
+    fetch(url).then(function (r) {
+      return r.json().then(function (j) { return { ok: r.ok, j: j }; });
+    }).then(function (x) {
+      if (!x.ok || x.j.success === false) {
+        show(st, esc((x.j && x.j.error) || '查询失败'), true);
+        return;
+      }
+      st.hidden = true;
+      render(x.j);
+    }).catch(function (e) {
+      show(st, '查询失败：' + esc(e.message || e), true);
+    });
+  }
+
+  document.getElementById('btnQuery').addEventListener('click', query);
+  document.getElementById('btnRefresh').addEventListener('click', query);
+  document.getElementById('period').addEventListener('change', function () {
+    document.getElementById('rangeBox').hidden = this.value !== 'custom';
+    if (this.value !== 'custom') query();
+  });
+  document.querySelectorAll('th[data-k]').forEach(function (th) {
+    th.addEventListener('click', function () {
+      var k = th.getAttribute('data-k');
+      if (sortKey === k) sortDir = -sortDir;
+      else { sortKey = k; sortDir = k === 'groupName' ? 1 : -1; }
+      if (lastData) render(lastData);
+    });
+  });
+
+  // 默认本月日期
+  (function initDates() {
+    var now = new Date();
+    var p = function (x) { return String(x).padStart(2, '0'); };
+    document.getElementById('start').value = now.getFullYear() + '-' + p(now.getMonth() + 1) + '-01';
+    document.getElementById('end').value = now.getFullYear() + '-' + p(now.getMonth() + 1) + '-' + p(now.getDate());
+  })();
+
+  // 宿主 postMessage：SmartCareReady / SmartCare
+  function extractDept(data) {
+    if (!data || typeof data !== 'object') return '';
+    if (data.type === 'SmartCare') {
+      var pt = data.patient || {};
+      return String(pt.deptCode || pt.deptCode2 || '').trim();
+    }
+    return '';
+  }
+  window.addEventListener('message', function (e) {
+    var d = extractDept(e.data);
+    if (d) {
+      document.getElementById('dept').value = d;
+      query();
+    }
+  });
+  if (window.parent !== window) {
+    window.parent.postMessage({ type: 'SmartCareReady' }, '*');
+  }
+
+  // 支持 ?deptCode=xxx 直达
+  var q = new URLSearchParams(location.search).get('deptCode');
+  if (q) {
+    document.getElementById('dept').value = q;
+    query();
+  }
+})();
+</script>
 </body>
 </html>
