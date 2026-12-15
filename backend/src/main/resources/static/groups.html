@@ -170,14 +170,14 @@
   }
 
   function loadDepts() {
-    fetch('/api/workload/departments').then(function (r) { return r.json(); }).then(function (j) {
+    return fetch('/api/workload/departments').then(function (r) { return r.json(); }).then(function (j) {
       var sel = document.getElementById('dept');
       var items = j.items || [];
       sel.innerHTML = items.map(function (d) {
         return '<option value="' + esc(d.code) + '">' + esc(d.name) + '</option>';
       }).join('') || '<option value="">暂无科室</option>';
-      if (sel.value) onDeptChange();
-    }).catch(function () { msg('科室列表加载失败', true); });
+      return true;
+    }).catch(function () { msg('科室列表加载失败', true); return false; });
   }
 
   function onDeptChange() {
@@ -463,15 +463,17 @@
   document.getElementById('dept').onchange = onDeptChange;
 
   // 从工作量页带入 dept
-  var q = new URLSearchParams(location.search).get('deptCode');
-  loadDepts().then && loadDepts();
-  if (q) {
-    setTimeout(function () {
-      var sel = document.getElementById('dept');
+  function applyQueryDept() {
+    var q = new URLSearchParams(location.search).get('deptCode');
+    if (!q) return;
+    var sel = document.getElementById('dept');
+    sel.value = q;
+    if (sel.value === q || Array.prototype.some.call(sel.options, function (o) { return o.value === q; })) {
       sel.value = q;
       onDeptChange();
-    }, 300);
+    }
   }
+  loadDepts().then(applyQueryDept).catch(function () { applyQueryDept(); });
 })();
 </script>
 </body>

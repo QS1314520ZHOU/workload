@@ -183,8 +183,9 @@
     lastData = data;
     document.getElementById('result').hidden = false;
     setDeptTitle(data.deptName, data.deptCode);
-    document.getElementById('rangeLabel').textContent =
-      (data.startTime || '') + ' ~ ' + (data.endTime || '');
+    var s0 = String(data.startTime || '').replace('T', ' ').replace(/:00$/, '');
+    var e0 = String(data.endTime || '').replace('T', ' ').replace(/:00$/, '');
+    document.getElementById('rangeLabel').textContent = s0 + ' ~ ' + e0;
 
     var s = data.summary || {};
     var cards = [
@@ -303,6 +304,7 @@
     var p = function (x) { return String(x).padStart(2, '0'); };
     document.getElementById('start').value = now.getFullYear() + '-' + p(now.getMonth() + 1) + '-01';
     document.getElementById('end').value = now.getFullYear() + '-' + p(now.getMonth() + 1) + '-' + p(now.getDate());
+    document.getElementById('rangeBox').hidden = true;
   })();
 
   // ---- 宿主 postMessage ----
